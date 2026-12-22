@@ -1,0 +1,35 @@
+#pragma once
+#include "Drawing.h"
+#include <QHash>
+
+struct LinesOptions {
+    bool dedupe = true;      // output a side shared by neighbouring polygons only once
+    bool openToo = false;    // also split open polylines
+};
+struct LinesResult {
+    QVector<Segment> segs;
+    int polygons = 0;
+    int openSkipped = 0;
+    int duplicates = 0;
+};
+LinesResult polygonsToLines(const Drawing &d, const QVector<int> &prims, const LinesOptions &o);
+
+// Fast lookup of whether a point already exists at a location (1 mm).
+class PointIndex {
+public:
+    int find(const Vertex &v) const;
+    void insert(const Vertex &v, int id);
+
+private:
+    struct Item {
+        Vertex v;
+        int id;
+    };
+    QMultiHash<QPair<qint64, qint64>, Item> cells_;
+};
+
+// Vertices of the given objects in outline order, without duplicates.
+QVector<Vertex> collectVertices(const Drawing &d, const QVector<int> &prims);
+// The next free point number.
+QString nextNumber(const QVector<SurveyPoint> &pts, const QString &prefix, int start);
+void addPoints(QVector<SurveyPoint> &pts, const QVector<Vertex> &v, const QString &prefix, int start, int *added);

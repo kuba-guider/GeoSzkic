@@ -1,0 +1,207 @@
+# geoTools
+
+[English](README.md) | **Polski**
+
+Natywny program dla geodetów do pracy z rysunkami DXF. Pokazuje rysunek, rozbija poligony na linie, obsługuje punkty pomiarowe i rozmieszcza ich numery na szkicu tak, żeby nie wchodziły na linie, a potem drukuje w skali. Służy do drobnych prac, dla których nie warto uruchamiać pełnego programu GIS.
+
+| | |
+|---|---|
+| Język | C++20 |
+| Interfejs | Qt 6 Widgets (po polsku) |
+| Przeliczanie współrzędnych | PROJ |
+| Budowanie | CMake 3.21+, Ninja |
+| Platforma | macOS na procesorach Apple; Windows i Linux nie były testowane |
+| Używane wersje | Qt 6.12.1, PROJ 9.9.1, Apple Clang 21 |
+
+## Funkcje
+
+- **Podgląd** z włączaniem warstw; prawy przycisk na warstwie pozwala ją usunąć albo wyeksportować do osobnego DXF
+- **Poligony → linie** na nowej warstwie; wspólne boki powstają raz, a łuki pozostają łukami
+- **Punkty** przyciągane do załamań lub wczytywane z TXT/CSV, zapisywane na wybranej warstwie
+- **Numery punktów**, które omijają linie, opisy, punkty i siebie nawzajem, i które można przeciągać
+- **Wydruk i PDF** od A4 do A0 w dowolnej skali, z opcjonalną ramką, tabelką i wykazem współrzędnych
+- **Układy współrzędnych**: PL-2000 strefy 5–8 i PL-1992, rozpoznawane automatycznie
+- **Cofanie i ponawianie** (200 kroków) oraz kopia robocza na wypadek awarii
+
+## Szybki start
+
+```bash
+brew install qtbase proj cmake ninja
+```
+
+```bash
+./packaging/build-mac.sh
+```
+
+```bash
+open dist/geoTools.app
+```
+
+Na próbę otwórz `przyklady/przylacze_energetyczne.dxf` i wczytaj `przyklady/punkty_pomiar.txt`: to zmyślone przyłącze energetyczne z 20 punktami pomiaru w PL-2000, strefa 6.
+
+## Architektura
+
+```mermaid
+flowchart LR
+  DXF[Plik DXF] --> R[DxfReader]
+  R --> D[Drawing]
+  TXT[TXT / CSV] --> P[PointsIO]
+  D --> S[Session]
+  P --> S
+  S --> L[Labels]
+  S --> V[Render]
+  L --> V
+  V --> M[MapView]
+  V --> PR[PrintDialog]
+  S --> W[DxfWriter]
+  L --> W
+  W --> OUT[Nowy plik DXF]
+```
+
+Kod jest podzielony na dwie biblioteki statyczne, dzięki czemu rdzeń można testować bez okna.
+
+**`geocore`** (`src/core`, tylko typy z Qt Core i Gui)
+
+| Plik | Za co odpowiada |
+|---|---|
+| `Drawing.h` | Model danych: warstwy, obiekty, wstawienia bloków, punkty, odcinki |
+| `DxfReader` | Podział na tokeny i odczyt tekstowego DXF |
+| `DxfWriter` | Dopisywanie do oryginalnych bajtów i usuwanie z nich |
+| `Crs` | Rozpoznawanie i przeliczanie układów |
+| `PointsIO` | Odczyt plików z punktami, zgadywanie układu i kolejności kolumn |
+| `Tools` | Poligony na linie, zbieranie załamań, numeracja punktów |
+
+**`geoui`** (`src/ui`)
+
+| Plik | Za co odpowiada |
+|---|---|
+| `Session` | Stan dokumentu, cofanie, widoczność, dane kopii roboczej |
+| `Labels` | Bezkolizyjne rozmieszczanie numerów punktów |
+| `Render` | Rysowanie wspólne dla ekranu, podglądu wydruku i drukarki |
+| `MapView` | Przesuwanie, zoom, przyciąganie, zaznaczanie, przeciąganie numerów |
+| `PrintDialog` | Geometria arkusza, podgląd i wydruk |
+| `PointModel`, `MainWindow` | Tabela punktów, panele, menu, operacje na plikach |
+
+`Session::apply()` to jedyne wejście dla zmian, które można cofnąć. Zapisuje migawkę punktów, dodanych linii i usuniętych warstw. Dzięki współdzieleniu danych w Qt (implicit sharing) migawki zajmują mało pamięci.
+
+## Jak to działa
+
+### Odczyt DXF
+
+Plik jest dzielony na pary kod/wartość z zapamiętaną pozycją w bajtach. Od wersji AC1021 (AutoCAD 2007) tekst jest czytany jako UTF-8. Starsze pliki korzystają z `$DWGCODEPAGE`: domyślnie Windows-1250, a każda inna strona kodowa jest czytana jako Latin-1.
+
+| Obsługa | Obiekty |
+|---|---|
+| Rysowane | `LINE`, `LWPOLYLINE`, `POLYLINE`, `CIRCLE`, `ARC`, `ELLIPSE`, `SPLINE`, `POINT`, `TEXT`, `MTEXT`, `ATTRIB`, `SOLID`, `TRACE`, `3DFACE`, `INSERT`, `DIMENSION` |
+| Zliczane i zgłaszane, ale nierysowane | wszystkie pozostałe, np. `HATCH`, oraz siatki zapisane jako polilinie |
+| Pomijane | przestrzeń papieru, obiekty niewidoczne, `ATTDEF`, `VIEWPORT` |
+
+Zagnieżdżone bloki są rozwijane do 16 poziomów, razem z szykami, nierówną skalą i odbitym układem obiektu (`230 = -1`). Inne kierunki wyciągnięcia (extrusion) nie są uwzględniane. Limit to 3 miliony obiektów na rysunek.
+
+### Zapis DXF
+
+Program nigdy nie generuje rysunku od nowa. Pracuje na oryginalnych bajtach i tylko:
+
+1. wstawia nowe rekordy `LAYER` przed końcem tabeli warstw,
+2. wstawia nowe obiekty przed końcem sekcji `ENTITIES`,
+3. aktualizuje `$HANDSEED`,
+4. wycina obiekty i rekordy warstw przy usuwaniu warstwy lub eksporcie pojedynczej.
+
+Bez zmian wynik jest identyczny z oryginałem co do bajtu. Od wersji R13 nowe obiekty dostają unikalne uchwyty, znaczniki podklas i właściciela (przestrzeń modelu). Rekord warstwy znika tylko wtedy, gdy nic w pliku nie odwołuje się już do niej przez nazwę ani uchwyt. Numery punktów są zapisywane jako `TEXT` wpasowany w stałą szerokość (`72 = 5`), żeby inna czcionka w CAD nie wepchnęła ich na linię.
+
+Zapis odbywa się przez `QSaveFile`, więc przerwany zapis nie zostawia niepełnego pliku. Program nie pozwala nadpisać rysunku źródłowego.
+
+### Układy współrzędnych
+
+| Układ | EPSG | Południk osiowy | Skala | Przesunięcie na wschód | Przesunięcie na północ |
+|---|---|---|---|---|---|
+| PL-2000 strefa 5 | 2176 | 15° | 0,999923 | 5 500 000 | 0 |
+| PL-2000 strefa 6 | 2177 | 18° | 0,999923 | 6 500 000 | 0 |
+| PL-2000 strefa 7 | 2178 | 21° | 0,999923 | 7 500 000 | 0 |
+| PL-2000 strefa 8 | 2179 | 24° | 0,999923 | 8 500 000 | 0 |
+| PL-1992 | 2180 | 19° | 0,9993 | 500 000 | −5 300 000 |
+
+Wszystkie używają elipsoidy GRS80. Odwzorowania są zdefiniowane w kodzie, więc plik `proj.db` nie jest potrzebny. Układ jest zgadywany na podstawie mediany położenia obiektów, a zamienione osie są rozpoznawane.
+
+**Osie:** interfejs i pliki tekstowe trzymają się konwencji geodezyjnej, w której X to północ, a Y to wschód. W DXF CAD X to wschód. W kodzie `QPointF.x()` w układzie ekranu („world”) to zawsze wschód.
+
+### Pliki z punktami
+
+Jeden punkt w wierszu: `nr X Y [H]`, rozdzielone spacjami, tabulatorami, średnikami lub przecinkami. Dozwolone są przecinki dziesiętne, wiersz nagłówka, komentarze od `#` lub `//` oraz kod przed współrzędnymi. Kodowanie to UTF-8, a w razie błędu Windows-1250. Program proponuje układ i kolejność kolumn, przy których punkty leżą najbliżej rysunku, i pozwala je zmienić.
+
+### Rozmieszczanie numerów
+
+Wysokość numerów podaje się w milimetrach na papierze, więc ułożenie zależy od skali szkicu, wspólnej dla głównego okna i okna wydruku.
+
+1. Widoczne linie, opisy i znaczniki punktów trafiają jako przeszkody do regularnej siatki.
+2. Najpierw układane są numery przesunięte ręcznie, jak najbliżej miejsca upuszczenia.
+3. Pozostałe są próbowane na coraz większych okręgach wokół punktu, zaczynając od prawego górnego rogu.
+4. Numer odsunięty dalej dostaje kreskę łączącą, która może przeciąć rysunek, ale nie inny numer.
+
+Odstęp wynosi 0,18 wysokości numeru, ale co najmniej 0,3 mm na papierze. Algorytm jest zachłanny, nie szuka najlepszego ułożenia całości, i ma limit 60 milionów porównań, żeby gęsty rysunek w małej skali nie zawiesił programu. Numer bez wolnego miejsca jest ukrywany, a program to zgłasza. W zapisanym DXF zostaje, ale może leżeć na linii.
+
+### Tolerancje
+
+| Przypadek | Wartość |
+|---|---|
+| Ten sam wierzchołek przy dodawaniu punktów i łączeniu boków | 1 mm |
+| To samo położenie przy imporcie istniejącego numeru | 10 mm |
+| Domknięcie polilinii powtórzonym ostatnim wierzchołkiem | 0,5 mm |
+
+## Rozwijanie programu
+
+### Budowanie i testy
+
+```bash
+cmake -S . -B build -G Ninja
+```
+
+```bash
+cmake --build build
+```
+
+```bash
+ctest --test-dir build --output-on-failure
+```
+
+`core_test` sprawdza odczyt, zapis, układy współrzędnych i pliki z punktami. `ui_test` steruje prawdziwym oknem poza ekranem, symulując mysz i klawiaturę, i niezależnie sprawdza, że żaden numer nie dotyka linii.
+
+| Zmienna dla `ui_test` | Działanie |
+|---|---|
+| `SHOTS=<istniejący katalog>` | Zapisuje zrzuty ekranu, PDF-y i pliki DXF do obejrzenia |
+| `BIG=<plik.dxf>` | Uruchamia pomiar czasu na dużym rysunku (bez niej test jest pomijany) |
+
+Do szukania błędów pamięci służy wersja z AddressSanitizer i UBSan:
+
+```bash
+cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGEOTOOLS_SANITIZE=ON
+```
+
+`roundtrip wejscie.dxf wyjscie.dxf` zamienia wszystkie poligony na linie, dodaje każde załamanie jako punkt i zapisuje wynik. Przydaje się do sprawdzania plików inną biblioteką DXF.
+
+### Pakowanie
+
+`packaging/build-mac.sh [wynik.app]` buduje wersję release, dołącza Qt i PROJ przez `macdeployqt`, poprawia pozostałe ścieżki do bibliotek Homebrew i nadaje podpis ad hoc. Domyślny wynik to `dist/geoTools.app`.
+
+Program wymaga Maca z procesorem Apple i systemu nie starszego niż ten, dla którego zbudowano biblioteki Homebrew (obecnie macOS 26). Obsługa starszych systemów wymaga zbudowania z oficjalnymi pakietami Qt. Bez podpisu Apple Developer macOS ostrzega przy otwieraniu programu na innym Macu.
+
+### Dodawanie narzędzia
+
+1. Logikę umieść w `src/core/Tools`, bez kodu okien, i przetestuj w `core_test`.
+2. Dodaj do `MainWindow` operację, która zwraca opis błędu albo pusty tekst, gdy się udało.
+3. Zmieniaj dokument przez `Session::apply()`, żeby działały cofanie i kopia robocza.
+4. Dodaj przycisk w `MainWindow::buildToolbar`.
+
+Komentarze w kodzie są po angielsku, a teksty interfejsu po polsku.
+
+### Kopie robocze
+
+Niezapisana praca trafia sekundę po każdej zmianie dokumentu do `~/Library/Application Support/geoTools/geoTools/kopia-<pid>.json`, a przy zwykłym zamknięciu plik jest usuwany. Plik blokady rozdziela kopie kilku uruchomionych programów.
+
+## Ograniczenia
+
+- Pliki DWG i binarne DXF nie są obsługiwane.
+- Numery nie omijają obiektów, których program nie rysuje, np. kreskowań. W zapisanym pliku te obiekty zostają.
+- Poligony wewnątrz bloków nie są zamieniane na linie.
+- Usunięcie warstwy usuwa też wstawione na niej bloki. Eksport warstwy pomija jej obiekty należące do bloków z innych warstw.
+- Zapisane pliki były sprawdzane ręcznie biblioteką [ezdxf](https://ezdxf.mozman.at/) (nie jest to część testów), ale nie były weryfikowane w AutoCAD-zie.

@@ -1,0 +1,64 @@
+cmake_minimum_required(VERSION 3.21)
+project(geoTools VERSION 0.1.0 LANGUAGES CXX)
+
+set(CMAKE_CXX_STANDARD 20)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+set(CMAKE_AUTOMOC ON)
+if(NOT CMAKE_BUILD_TYPE)
+  set(CMAKE_BUILD_TYPE Release)
+endif()
+option(GEOTOOLS_SANITIZE "Detect memory errors (for tests)" OFF)
+
+find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets PrintSupport Test)
+find_package(PROJ CONFIG REQUIRED)
+
+if(MSVC)
+  add_compile_options(/W4 /utf-8)
+else()
+  add_compile_options(-Wall -Wextra)
+endif()
+if(GEOTOOLS_SANITIZE)
+  add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
+  add_link_options(-fsanitize=address,undefined)
+endif()
+
+# Core: DXF, coordinate systems, points. No windows, so it can be tested on its own.
+add_library(geocore STATIC
+  src/core/Crs.cpp
+  src/core/DxfReader.cpp
+  src/core/DxfWriter.cpp
+  src/core/PointsIO.cpp
+  src/core/Tools.cpp)
+target_include_directories(geocore PUBLIC src/core)
+target_link_libraries(geocore PUBLIC Qt6::Core Qt6::Gui PRIVATE PROJ::proj)
+
+add_library(geoui STATIC
+  src/ui/Labels.cpp
+  src/ui/MainWindow.cpp
+  src/ui/MapView.cpp
+  src/ui/PointModel.cpp
+  src/ui/PrintDialog.cpp
+  src/ui/Render.cpp
+  src/ui/Session.cpp)
+target_include_directories(geoui PUBLIC src/ui)
+target_link_libraries(geoui PUBLIC geocore Qt6::Widgets Qt6::PrintSupport)
+
+add_executable(geoTools MACOSX_BUNDLE WIN32 src/main.cpp)
+target_link_libraries(geoTools PRIVATE geoui)
+set_target_properties(geoTools PROPERTIES
+  MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/packaging/Info.plist.in)
+
+enable_testing()
+add_executable(core_test tests/core_test.cpp)
+target_link_libraries(core_test PRIVATE geocore Qt6::Test)
+add_test(NAME core COMMAND core_test)
+add_executable(ui_test tests/ui_test.cpp)
+target_link_libraries(ui_test PRIVATE geoui Qt6::Test)
+add_test(NAME ui COMMAND ui_test)
+set_tests_properties(ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+
+# Test helper: reads a DXF, appends lines and points, writes a new file.
+add_executable(roundtrip tests/roundtrip.cpp)
+target_link_libraries(roundtrip PRIVATE geocore)
+target_compile_definitions(core_test PRIVATE TEST_DATA="${CMAKE_SOURCE_DIR}/tests/data")
+target_compile_definitions(ui_test PRIVATE TEST_DATA="${CMAKE_SOURCE_DIR}/tests/data")
