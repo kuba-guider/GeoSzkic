@@ -30,7 +30,7 @@ int main(int argc, char **argv)
     App app(argc, argv);
     App::setApplicationName(QStringLiteral("geoTools"));
     App::setOrganizationName(QStringLiteral("geoTools"));
-    App::setApplicationVersion(QStringLiteral("0.1.0"));
+    App::setApplicationVersion(QStringLiteral("0.2.0"));
     QLocale::setDefault(QLocale(QLocale::Polish, QLocale::Poland));
     MainWindow w;
     app.window = &w;
