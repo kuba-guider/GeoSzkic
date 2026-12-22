@@ -350,13 +350,13 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
         ents.head("POINT", layer, modelSpace, "AcDbPoint");
         ents.xyz(10, p.v);
         ents.head("TEXT", layer, modelSpace, "AcDbText");
-        const Vertex t{l ? l->at.x() : p.v.x + o.textHeight * 0.5, l ? l->at.y() : p.v.y + o.textHeight * 0.5, p.v.z};
-        ents.xyz(10, t);
+        const Vertex pos{l ? l->at.x() : p.v.x + o.textHeight * 0.5, l ? l->at.y() : p.v.y + o.textHeight * 0.5, p.v.z};
+        ents.xyz(10, pos);
         ents.g(40, o.textHeight);
         ents.g(1, ents.text(p.nr));
         if (l) { // text fitted to a fixed width, so a different CAD font cannot run into a line
             ents.i(72, 5);
-            ents.xyz(11, {t.x + l->width, t.y, t.z});
+            ents.xyz(11, {pos.x + l->width, pos.y, pos.z});
         }
         if (ents.modern)
             ents.g(100, QByteArray("AcDbText"));

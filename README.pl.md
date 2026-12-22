@@ -10,8 +10,8 @@ Natywny program dla geodetów do pracy z rysunkami DXF. Pokazuje rysunek, rozbij
 | Interfejs | Qt 6 Widgets (po polsku) |
 | Przeliczanie współrzędnych | PROJ |
 | Budowanie | CMake 3.21+, Ninja |
-| Platforma | macOS na procesorach Apple; Windows i Linux nie były testowane |
-| Używane wersje | Qt 6.12.1, PROJ 9.9.1, Apple Clang 21 |
+| Platforma | macOS na procesorach Apple, 64-bitowy Windows 10 (1809) lub nowszy, testowany automatycznie na Windows Server 2022; Linux nie był testowany |
+| Używane wersje | macOS: Qt 6.12.1, PROJ 9.9.1, Apple Clang 21. Windows: Qt 6.8.3, Visual Studio 2022 |
 
 ## Funkcje
 
@@ -24,6 +24,12 @@ Natywny program dla geodetów do pracy z rysunkami DXF. Pokazuje rysunek, rozbij
 - **Cofanie i ponawianie** (200 kroków) oraz kopia robocza na wypadek awarii
 
 ## Szybki start
+
+### Windows
+
+Uruchom `geoTools-Setup.exe`. Program instaluje się dla bieżącego użytkownika, bez uprawnień administratora, i pojawia się w „Otwórz za pomocą” dla plików `.dxf`. Instalator nie jest podpisany, więc Windows może pokazać ostrzeżenie: wybierz **Więcej informacji → Uruchom mimo to**. Najnowszą wersję opiekunowie projektu znajdą na [stronie Actions](https://github.com/kuba-guider/GeoTools/actions/workflows/windows.yml), jako artefakt `geoTools-Setup`.
+
+### macOS
 
 ```bash
 brew install qtbase proj cmake ninja
@@ -179,7 +185,13 @@ cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGEOTOOLS_SANITIZE=O
 
 `roundtrip wejscie.dxf wyjscie.dxf` zamienia wszystkie poligony na linie, dodaje każde załamanie jako punkt i zapisuje wynik. Przydaje się do sprawdzania plików inną biblioteką DXF.
 
-### Pakowanie
+### Pakowanie na Windows
+
+`packaging/build-windows.ps1` buduje program kompilatorem MSVC, uruchamia testy i tworzy `dist\geoTools-Setup.exe` w Inno Setup. Potrzebuje Visual Studio 2022 z C++, Qt 6 dla MSVC w `PATH`, vcpkg i Inno Setup 6. PROJ pochodzi z vcpkg, bez obsługi sieci i TIFF.
+
+Workflow `.github/workflows/windows.yml` na GitHubie uruchamia ten sam skrypt dla `main`, `windows-build` i pull requestów. Potem po cichu instaluje program, otwiera przykładowy rysunek, sprawdza, czy żadna biblioteka nie jest ładowana spoza folderu instalacji, i odinstalowuje go. Wypchnięcie tagu, np. `v0.1.0`, publikuje też instalator na stronie Releases.
+
+### Pakowanie na macOS
 
 `packaging/build-mac.sh [wynik.app]` buduje wersję release, dołącza Qt i PROJ przez `macdeployqt`, poprawia pozostałe ścieżki do bibliotek Homebrew i nadaje podpis ad hoc. Domyślny wynik to `dist/geoTools.app`.
 
@@ -196,7 +208,7 @@ Komentarze w kodzie są po angielsku, a teksty interfejsu po polsku.
 
 ### Kopie robocze
 
-Niezapisana praca trafia sekundę po każdej zmianie dokumentu do `~/Library/Application Support/geoTools/geoTools/kopia-<pid>.json`, a przy zwykłym zamknięciu plik jest usuwany. Plik blokady rozdziela kopie kilku uruchomionych programów.
+Niezapisana praca trafia sekundę po każdej zmianie dokumentu do `~/Library/Application Support/geoTools/geoTools/kopia-<pid>.json` (w Windows `%APPDATA%\geoTools\geoTools`), a przy zwykłym zamknięciu plik jest usuwany. Plik blokady rozdziela kopie kilku uruchomionych programów.
 
 ## Ograniczenia
 
