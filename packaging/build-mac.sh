@@ -22,6 +22,8 @@ find "$APP" -type f \( -name '*.dylib' -o -path '*/MacOS/*' -o -path '*.framewor
   done
 done
 install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/MacOS/geoTools"
+mkdir -p "$APP/Resources"
+cp packaging/THIRD_PARTY.txt "$APP/Resources/"
 codesign --force --deep --sign - "$OUT"
 codesign --verify --deep --strict "$OUT"
 echo "Done: $OUT"

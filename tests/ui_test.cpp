@@ -6,6 +6,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QTemporaryDir>
+#include <QToolBar>
 #include <QtTest>
 
 class UiTest : public QObject {
@@ -514,6 +515,44 @@ private slots:
         lap("rysowanie z punktami i liniami");
         QCOMPARE(w.saveDxf(dir_.filePath("big.dxf")), QString());
         lap("zapis");
+    }
+
+    void toolbarIcons()
+    {
+        MainWindow w;
+        w.show();
+        auto *bar = w.findChild<QToolBar *>();
+        const auto look = [&] {
+            int n = 0;
+            for (QAction *a : bar->actions()) {
+                if (a->isSeparator())
+                    continue;
+                ++n;
+                const QImage on = a->icon().pixmap(24, QIcon::Normal).toImage();
+                const QImage off = a->icon().pixmap(24, QIcon::Disabled).toImage();
+                int most = 0, mostOff = 0;
+                QColor c;
+                for (int y = 0; y < on.height(); ++y)
+                    for (int x = 0; x < on.width(); ++x) {
+                        if (on.pixelColor(x, y).alpha() > most)
+                            c = on.pixelColor(x, y), most = c.alpha();
+                        mostOff = std::max(mostOff, off.pixelColor(x, y).alpha());
+                    }
+                QVERIFY2(most > 200, qPrintable(a->text())); // the picture exists
+                QVERIFY(mostOff > 50 && mostOff < 120);      // and is faded when unavailable
+                QVERIFY(std::abs(c.lightness() - w.palette().color(QPalette::WindowText).lightness()) < 10);
+                QVERIFY(a->toolTip().startsWith(QStringLiteral("<b>") + a->text().toHtmlEscaped()));
+            }
+            QCOMPARE(n, 9);
+        };
+        for (const bool dark : {false, true}) {
+            QPalette p = w.palette();
+            p.setColor(QPalette::WindowText, dark ? Qt::white : Qt::black);
+            p.setColor(QPalette::Window, dark ? QColor(30, 30, 30) : QColor(240, 240, 240));
+            w.setPalette(p);
+            look();
+            shot(*bar, dark ? "bar_dark.png" : "bar_light.png");
+        }
     }
 
     void badFileKeepsCurrent()

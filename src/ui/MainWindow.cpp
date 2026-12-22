@@ -47,6 +47,16 @@ static QString writeFile(const QString &path, const QByteArray &data)
     return {};
 }
 
+// Draws a black toolbar picture in the given color
+static QPixmap tinted(const QString &file, const QColor &color)
+{
+    QPixmap p(file);
+    QPainter g(&p);
+    g.setCompositionMode(QPainter::CompositionMode_SourceIn);
+    g.fillRect(p.rect(), color);
+    return p;
+}
+
 MainWindow::MainWindow()
 {
     setWindowTitle(QStringLiteral("geoTools"));
@@ -132,22 +142,29 @@ void MainWindow::buildToolbar()
     auto *bar = addToolBar(QStringLiteral("Narzędzia"));
     bar->setMovable(false);
     bar->setContextMenuPolicy(Qt::PreventContextMenu);
-    bar->setToolButtonStyle(Qt::ToolButtonTextOnly);
-    const auto add = [&](const QString &t, const QString &tip, const QKeySequence &key, auto fn, bool need = true) {
+    bar->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    bar->setIconSize(QSize(24, 24));
+    const auto add = [&](const char *icon, const QString &t, const QString &tip, const QKeySequence &key, auto fn, bool need = true) {
         auto *a = bar->addAction(t);
-        a->setToolTip(tip);
+        // The button shows only a picture, so the tooltip starts with the name
+        QString name = QStringLiteral("<b>%1</b>").arg(t.toHtmlEscaped());
+        if (!key.isEmpty())
+            name += QStringLiteral(" (%1)").arg(key.toString(QKeySequence::NativeText).toHtmlEscaped());
+        a->setToolTip(name + QStringLiteral("<br>") + tip.toHtmlEscaped());
         a->setShortcut(key);
+        a->setIconVisibleInMenu(false);
+        toolIcons_.append({a, QStringLiteral(":/icons/%1.png").arg(QLatin1String(icon))});
         connect(a, &QAction::triggered, this, fn);
         if (need)
             needDrawing_ << a;
         return a;
     };
-    auto *open = add(QStringLiteral("Otwórz DXF"), QStringLiteral("Wczytaj rysunek DXF"), QKeySequence::Open, [this] { askOpen(); }, false);
-    auto *save = add(QStringLiteral("Zapisz DXF"), QStringLiteral("Zapisz nowy plik: oryginał plus dodane linie i punkty"), QKeySequence::Save, [this] { askSaveDxf(); });
+    auto *open = add("open", QStringLiteral("Otwórz DXF"), QStringLiteral("Wczytaj rysunek DXF"), QKeySequence::Open, [this] { askOpen(); }, false);
+    auto *save = add("save", QStringLiteral("Zapisz DXF"), QStringLiteral("Zapisz nowy plik: oryginał plus dodane linie i punkty"), QKeySequence::Save, [this] { askSaveDxf(); });
     bar->addSeparator();
-    actSelect_ = add(QStringLiteral("Zaznaczanie"), QStringLiteral("Kliknij poligon, aby go zaznaczyć. Przeciągnij numer, aby go przestawić, albo tło, aby przesunąć widok."), QKeySequence(Qt::Key_Escape),
+    actSelect_ = add("select", QStringLiteral("Zaznaczanie"), QStringLiteral("Kliknij poligon, aby go zaznaczyć. Przeciągnij numer, aby go przestawić, albo tło, aby przesunąć widok."), QKeySequence(Qt::Key_Escape),
                      [this] { map_->setMode(MapView::Select); });
-    actPoints_ = add(QStringLiteral("Dodawanie punktów"), QStringLiteral("Klikaj załamania linii, aby dodać punkty"), QKeySequence(Qt::Key_P),
+    actPoints_ = add("points", QStringLiteral("Dodawanie punktów"), QStringLiteral("Klikaj załamania linii, aby dodać punkty"), QKeySequence(Qt::Key_P),
                      [this] { map_->setMode(MapView::Points); });
     auto *g = new QActionGroup(this);
     for (QAction *a : {actSelect_, actPoints_}) {
@@ -156,13 +173,13 @@ void MainWindow::buildToolbar()
     }
     actSelect_->setChecked(true);
     bar->addSeparator();
-    auto *lines = add(QStringLiteral("Poligony → linie"), QStringLiteral("Rozbij obrysy na linie na nowej warstwie"), {}, [this] { askLines(); });
+    auto *lines = add("lines", QStringLiteral("Poligony → linie"), QStringLiteral("Rozbij obrysy na linie na nowej warstwie"), {}, [this] { askLines(); });
     bar->addSeparator();
-    auto *fit = add(QStringLiteral("Cały rysunek"), QStringLiteral("Pokaż cały rysunek"), QKeySequence(Qt::Key_Home), [this] { map_->fit(); });
-    actUndo_ = add(QStringLiteral("Cofnij"), QStringLiteral("Cofnij ostatnią zmianę"), QKeySequence::Undo, [this] { session.undo(); }, false);
-    actRedo_ = add(QStringLiteral("Ponów"), QStringLiteral("Przywróć cofniętą zmianę"), QKeySequence::Redo, [this] { session.redo(); }, false);
+    auto *fit = add("fit", QStringLiteral("Cały rysunek"), QStringLiteral("Pokaż cały rysunek"), QKeySequence(Qt::Key_Home), [this] { map_->fit(); });
+    actUndo_ = add("undo", QStringLiteral("Cofnij"), QStringLiteral("Cofnij ostatnią zmianę"), QKeySequence::Undo, [this] { session.undo(); }, false);
+    actRedo_ = add("redo", QStringLiteral("Ponów"), QStringLiteral("Przywróć cofniętą zmianę"), QKeySequence::Redo, [this] { session.redo(); }, false);
     bar->addSeparator();
-    auto *print = add(QStringLiteral("Drukuj / PDF"), QStringLiteral("Wydruk w skali"), QKeySequence::Print, [this] {
+    auto *print = add("print", QStringLiteral("Drukuj / PDF"), QStringLiteral("Wydruk w skali"), QKeySequence::Print, [this] {
         PrintDialog(session, points, printSettings, map_->box().center, this).exec();
     });
 
@@ -178,6 +195,26 @@ void MainWindow::buildToolbar()
     auto *tools = menuBar()->addMenu(QStringLiteral("Narzędzia"));
     tools->addActions({actSelect_, actPoints_, lines});
     menuBar()->addMenu(QStringLiteral("Widok"))->addAction(fit);
+    paintIcons();
+}
+
+void MainWindow::paintIcons()
+{
+    const QColor on = palette().color(QPalette::Active, QPalette::WindowText);
+    QColor off = on;
+    off.setAlphaF(0.35f);
+    for (const auto &[action, file] : toolIcons_) {
+        QIcon icon(tinted(file, on));
+        icon.addPixmap(tinted(file, off), QIcon::Disabled);
+        action->setIcon(icon);
+    }
+}
+
+void MainWindow::changeEvent(QEvent *e)
+{
+    QMainWindow::changeEvent(e);
+    if (e->type() == QEvent::PaletteChange) // the system switched between light and dark
+        paintIcons();
 }
 
 QWidget *MainWindow::buildLayers()

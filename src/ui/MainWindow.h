@@ -9,6 +9,7 @@
 #include <QMainWindow>
 #include <QTimer>
 #include <memory>
+#include <utility>
 
 class QCheckBox;
 class QComboBox;
@@ -56,6 +57,7 @@ public:
     PointModel points{&session};
 
 protected:
+    void changeEvent(QEvent *) override;
     void closeEvent(QCloseEvent *) override;
     void dragEnterEvent(QDragEnterEvent *) override;
     void dropEvent(QDropEvent *) override;
@@ -72,12 +74,14 @@ private:
     QLabel *cursor_, *pointInfo_, *crowdInfo_;
     QAction *actSelect_, *actPoints_, *actUndo_, *actRedo_;
     QList<QAction *> needDrawing_;
+    QList<std::pair<QAction *, QString>> toolIcons_; // toolbar action and its picture
     QWidget *side_;
     QTimer autosave_;
     std::unique_ptr<QLockFile> lock_;
     bool filling_ = false;
 
     void buildToolbar();
+    void paintIcons();
     QWidget *buildLayers();
     QWidget *buildPoints();
     void buildStatus();
