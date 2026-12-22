@@ -1,0 +1,99 @@
+name: Windows
+
+on:
+  push:
+    branches: [main, windows-build]
+    tags: ['v*']
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Qt
+        uses: jurplel/install-qt-action@v4
+        with:
+          version: '6.8.3'
+          arch: win64_msvc2022_64
+          cache: true
+
+      - name: Cache PROJ
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\vcpkg\archives
+          key: vcpkg-proj-${{ runner.os }}-${{ hashFiles('packaging/build-windows.ps1') }}
+
+      - name: Inno Setup
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+
+      - name: Build, test and package
+        shell: pwsh
+        env:
+          SHOTS: ${{ runner.temp }}\shots
+          QTEST_FUNCTION_TIMEOUT: 60000
+        run: |
+          New-Item $env:SHOTS -ItemType Directory -Force | Out-Null
+          ./packaging/build-windows.ps1
+
+      # Install silently and start the program with only Windows itself in PATH
+      - name: Try the installer
+        shell: pwsh
+        run: |
+          $dir = "$env:RUNNER_TEMP\installed"
+          $p = Start-Process dist\geoTools-Setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/DIR=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          $env:QT_PLUGIN_PATH = ''; $env:QT_ROOT_DIR = ''
+          $app = Start-Process "$dir\geoTools.exe" -ArgumentList "`"$dir\przyklady\przylacze_energetyczne.dxf`"" -PassThru
+          Start-Sleep 8
+          $app.Refresh()
+          if ($app.HasExited) { throw "geoTools closed at start: $($app.ExitCode)" }
+          "Window title: $($app.MainWindowTitle)"
+          if ($app.MainWindowTitle -notlike '*przylacze_energetyczne.dxf*') { throw 'The drawing did not open' }
+          $outside = $app.Modules | Where-Object { $_.FileName -notlike "$dir*" -and $_.FileName -notlike "$env:SystemRoot*" }
+          if ($outside) { $outside | Format-Table FileName; throw 'Libraries loaded from outside the installation' }
+          Stop-Process $app
+          $u = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait -PassThru
+          Start-Sleep 3
+          if (Test-Path "$dir\geoTools.exe") { throw 'Uninstall left the program behind' }
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: geoTools-Setup
+          path: dist/geoTools-Setup.exe
+          if-no-files-found: error
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: test-output
+          path: ${{ runner.temp }}/shots
+          retention-days: 7
+
+  # Pushing a tag such as v0.1.0 publishes the installer on the Releases page
+  release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: geoTools-Setup
+      - run: gh release create "$GITHUB_REF_NAME" geoTools-Setup.exe --repo "$GITHUB_REPOSITORY" --title "geoTools $GITHUB_REF_NAME" --generate-notes
+        env:
+          GH_TOKEN: ${{ github.token }}

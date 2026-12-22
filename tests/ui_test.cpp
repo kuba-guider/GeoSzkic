@@ -302,7 +302,7 @@ private slots:
 
         // every paper size, both orientations
         o = {};
-        for (const auto &[id, z] : {std::pair(QPageSize::A4, QSize(210, 297)), {QPageSize::A3, {297, 420}}, {QPageSize::A2, {420, 594}}, {QPageSize::A1, {594, 841}}, {QPageSize::A0, {841, 1189}}})
+        for (const auto &[id, z] : std::initializer_list<std::pair<QPageSize::PageSizeId, QSize>>{{QPageSize::A4, {210, 297}}, {QPageSize::A3, {297, 420}}, {QPageSize::A2, {420, 594}}, {QPageSize::A1, {594, 841}}, {QPageSize::A0, {841, 1189}}})
             for (const bool land : {false, true}) {
                 o.paper = id;
                 o.landscape = land;
