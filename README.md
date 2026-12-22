@@ -10,8 +10,8 @@ A native desktop tool for surveyors working with DXF drawings. It previews a dra
 | User interface | Qt 6 Widgets (in Polish) |
 | Coordinate conversion | PROJ |
 | Build | CMake 3.21+, Ninja |
-| Platform | macOS on Apple Silicon; Windows and Linux are untested |
-| Developed with | Qt 6.12.1, PROJ 9.9.1, Apple Clang 21 |
+| Platform | macOS on Apple Silicon, 64-bit Windows 10 (1809) or newer, tested automatically on Windows Server 2022; Linux is untested |
+| Developed with | macOS: Qt 6.12.1, PROJ 9.9.1, Apple Clang 21. Windows: Qt 6.8.3, Visual Studio 2022 |
 
 ## Features
 
@@ -24,6 +24,12 @@ A native desktop tool for surveyors working with DXF drawings. It previews a dra
 - **Undo and redo** (200 steps) and a recovery copy after a crash
 
 ## Quick start
+
+### Windows
+
+Run `geoTools-Setup.exe`. It installs for the current user, without administrator rights, and adds geoTools to "Open with" for `.dxf` files. The installer is not signed, so Windows may show a warning: choose **More info → Run anyway**. Maintainers can take the latest build from the [Actions page](https://github.com/kuba-guider/GeoTools/actions/workflows/windows.yml), as the `geoTools-Setup` artifact.
+
+### macOS
 
 ```bash
 brew install qtbase proj cmake ninja
@@ -179,7 +185,13 @@ cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGEOTOOLS_SANITIZE=O
 
 `roundtrip in.dxf out.dxf` converts every polygon, adds every vertex as a point and saves the result, which is handy for checking the output with another DXF library.
 
-### Packaging
+### Packaging for Windows
+
+`packaging/build-windows.ps1` builds the program with MSVC, runs the tests and creates `dist\geoTools-Setup.exe` with Inno Setup. It needs Visual Studio 2022 with C++, Qt 6 for MSVC in `PATH`, vcpkg and Inno Setup 6. PROJ comes from vcpkg without network and TIFF support.
+
+The GitHub workflow `.github/workflows/windows.yml` runs the same script for `main`, `windows-build` and pull requests. It then installs the program silently, opens the sample drawing, checks that no library is loaded from outside the installation folder, and uninstalls it. Pushing a tag such as `v0.1.0` also publishes the installer on the Releases page.
+
+### Packaging for macOS
 
 `packaging/build-mac.sh [output.app]` builds a release, bundles Qt and PROJ with `macdeployqt`, rewrites the remaining Homebrew library paths and applies an ad-hoc signature. The default output is `dist/geoTools.app`.
 
@@ -196,7 +208,7 @@ Code comments are in English; interface texts are in Polish.
 
 ### Recovery files
 
-Unsaved work is written one second after each document change to `~/Library/Application Support/geoTools/geoTools/kopia-<pid>.json` and removed on a normal exit. A lock file keeps running copies of the program apart.
+Unsaved work is written one second after each document change to `~/Library/Application Support/geoTools/geoTools/kopia-<pid>.json` (on Windows `%APPDATA%\geoTools\geoTools`) and removed on a normal exit. A lock file keeps running copies of the program apart.
 
 ## Limitations
 

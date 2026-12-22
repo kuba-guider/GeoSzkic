@@ -14,6 +14,7 @@ find_package(PROJ CONFIG REQUIRED)
 
 if(MSVC)
   add_compile_options(/W4 /utf-8)
+  add_compile_definitions(_USE_MATH_DEFINES NOMINMAX)
 else()
   add_compile_options(-Wall -Wextra)
 endif()
@@ -55,7 +56,9 @@ add_test(NAME core COMMAND core_test)
 add_executable(ui_test tests/ui_test.cpp)
 target_link_libraries(ui_test PRIVATE geoui Qt6::Test)
 add_test(NAME ui COMMAND ui_test)
-set_tests_properties(ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+if(NOT WIN32) # on Windows the tests use the real platform plugin
+  set_tests_properties(ui PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+endif()
 
 # Test helper: reads a DXF, appends lines and points, writes a new file.
 add_executable(roundtrip tests/roundtrip.cpp)

@@ -321,7 +321,7 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     resize(1020, 760);
     title_ = new QLineEdit(o.title);
     paper_ = new QComboBox;
-    for (const auto &[name, id] : {std::pair("A4", QPageSize::A4), {"A3", QPageSize::A3}, {"A2", QPageSize::A2}, {"A1", QPageSize::A1}, {"A0", QPageSize::A0}})
+    for (const auto &[name, id] : std::initializer_list<std::pair<const char *, QPageSize::PageSizeId>>{{"A4", QPageSize::A4}, {"A3", QPageSize::A3}, {"A2", QPageSize::A2}, {"A1", QPageSize::A1}, {"A0", QPageSize::A0}})
         paper_->addItem(QLatin1String(name), int(id));
     paper_->setCurrentIndex(paper_->findData(int(o.paper)));
     orient_ = new QComboBox;

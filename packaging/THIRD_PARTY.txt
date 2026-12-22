@@ -1,0 +1,10 @@
+geoTools uses these components:
+
+Qt 6 (https://www.qt.io), licensed under the GNU LGPL version 3.
+  Qt is linked dynamically: its DLL files in this folder can be replaced with
+  another compatible build. License: https://www.gnu.org/licenses/lgpl-3.0.html
+  Source code: https://download.qt.io/official_releases/qt/
+
+PROJ (https://proj.org), MIT license.
+SQLite (https://sqlite.org), public domain.
+Microsoft Visual C++ runtime, redistributed under the Visual Studio license terms.
