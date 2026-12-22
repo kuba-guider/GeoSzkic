@@ -35,6 +35,10 @@ struct Prim {
     QVector<QPointF> pts;    // for drawing, arcs flattened into short segments
     QVector<Vertex> verts;   // true vertices
     QVector<double> bulge;   // arc following vertex i
+    bool leader = false;     // points at something from a description, never measured
+    QVector<QPointF> arrow;  // filled arrowhead of a leader
+    bool hatch = false;      // outline of a filled area, one object per loop
+    QVector<QVector<QPointF>> fill; // first loop of a hatch: all its loops, holes included
     QString text;
     double height = 0;
     QPointF dir{1, 0};

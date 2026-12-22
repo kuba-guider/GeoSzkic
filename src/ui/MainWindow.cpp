@@ -162,12 +162,36 @@ void MainWindow::buildToolbar()
     auto *open = add("open", QStringLiteral("Otwórz DXF"), QStringLiteral("Wczytaj rysunek DXF"), QKeySequence::Open, [this] { askOpen(); }, false);
     auto *save = add("save", QStringLiteral("Zapisz DXF"), QStringLiteral("Zapisz nowy plik: oryginał plus dodane linie i punkty"), QKeySequence::Save, [this] { askSaveDxf(); });
     bar->addSeparator();
-    actSelect_ = add("select", QStringLiteral("Zaznaczanie"), QStringLiteral("Kliknij poligon, aby go zaznaczyć. Przeciągnij numer, aby go przestawić, albo tło, aby przesunąć widok."), QKeySequence(Qt::Key_Escape),
-                     [this] { map_->setMode(MapView::Select); });
+    actSelect_ = add("select", QStringLiteral("Zaznaczanie"), QStringLiteral("Kliknij linię lub poligon, aby zobaczyć długość. Przeciągnij numer, aby go przestawić, albo tło, aby przesunąć widok."), QKeySequence(Qt::Key_Escape),
+                     [this] {
+                         map_->setMode(MapView::Select);
+                         statusBar()->clearMessage();
+                     });
     actPoints_ = add("points", QStringLiteral("Dodawanie punktów"), QStringLiteral("Klikaj załamania linii, aby dodać punkty"), QKeySequence(Qt::Key_P),
                      [this] { map_->setMode(MapView::Points); });
+    auto *measure = add("lengths", QStringLiteral("Pomiar po linii"),
+                        QStringLiteral("Klikaj kolejne punkty A, B, C… na linii, a program zsumuje długość. Prawy przycisk cofa ostatni punkt."),
+                        QKeySequence(Qt::Key_D), [this] {
+                            map_->setMode(MapView::Measure);
+                            statusBar()->showMessage(QStringLiteral("Kliknij linię w punkcie A."));
+                        });
+    connect(map_, &MapView::selectionInfo, this, [this](const QString &t, const QString &details) {
+        const bool shown = statusBar()->currentMessage() == selectionText_;
+        selectionText_ = t;
+        statusBar()->setToolTip(details.isEmpty() ? t : t + u'\n' + details); // the whole text, also when it is cut
+        if (!t.isEmpty())
+            statusBar()->showMessage(t);
+        else if (shown)
+            statusBar()->clearMessage();
+    });
+    // The length comes back after a temporary message, for as long as the lines are selected
+    connect(statusBar(), &QStatusBar::messageChanged, this, [this](const QString &t) {
+        if (t.isEmpty() && !selectionText_.isEmpty() && map_->mode() != MapView::Measure)
+            statusBar()->showMessage(selectionText_);
+    });
+    connect(map_, &MapView::measureInfo, this, [this](const QString &t) { statusBar()->showMessage(t); });
     auto *g = new QActionGroup(this);
-    for (QAction *a : {actSelect_, actPoints_}) {
+    for (QAction *a : {actSelect_, actPoints_, measure}) {
         a->setCheckable(true);
         g->addAction(a);
     }
@@ -193,7 +217,7 @@ void MainWindow::buildToolbar()
     auto *edit = menuBar()->addMenu(QStringLiteral("Edycja"));
     edit->addActions({actUndo_, actRedo_});
     auto *tools = menuBar()->addMenu(QStringLiteral("Narzędzia"));
-    tools->addActions({actSelect_, actPoints_, lines});
+    tools->addActions({actSelect_, actPoints_, measure, lines});
     menuBar()->addMenu(QStringLiteral("Widok"))->addAction(fit);
     paintIcons();
 }
@@ -230,7 +254,7 @@ QWidget *MainWindow::buildLayers()
     row->addWidget(all);
     row->addWidget(none);
     l->addLayout(row);
-    layers_->setToolTip(QStringLiteral("Kliknij warstwę prawym przyciskiem, aby ją usunąć lub wyeksportować"));
+    layers_->setToolTip(QStringLiteral("Kliknij warstwę prawym przyciskiem, aby zobaczyć jej całkowitą długość, wyeksportować ją lub usunąć"));
     layers_->setContextMenuPolicy(Qt::CustomContextMenu);
     const auto setAll = [this](bool on) {
         session.setAllVisible(on);
@@ -246,6 +270,14 @@ QWidget *MainWindow::buildLayers()
     return w;
 }
 
+void MainWindow::selectLayer(const QString &name)
+{
+    actSelect_->trigger();
+    if (const QString e = map_->selectLayer(name); !e.isEmpty())
+        return say(e);
+    fillLayers(); // a hidden layer has just been shown
+}
+
 void MainWindow::layerMenu(const QPoint &at)
 {
     const QListWidgetItem *i = layers_->itemAt(at);
@@ -253,6 +285,8 @@ void MainWindow::layerMenu(const QPoint &at)
         return;
     const QString name = i->data(Qt::UserRole).toString();
     QMenu m(this);
+    connect(m.addAction(QStringLiteral("Zaznacz całą warstwę")), &QAction::triggered, this, [this, name] { selectLayer(name); });
+    m.addSeparator();
     connect(m.addAction(QStringLiteral("Eksportuj warstwę „%1”…").arg(name)), &QAction::triggered, this, [this, name] { askExportLayer(name); });
     m.addSeparator();
     connect(m.addAction(QStringLiteral("Usuń warstwę „%1”").arg(name)), &QAction::triggered, this, [this, name] { deleteLayer(name); });
@@ -550,7 +584,7 @@ void MainWindow::sync()
     labelMm_->setValue(session.labelMm());
     filling_ = false;
     const int sel = int(session.selected().size());
-    pointInfo_->setText(QStringLiteral("Punkty: %1%2").arg(session.state().points.size()).arg(sel ? QStringLiteral("   Zaznaczone poligony: %1").arg(sel) : QString()));
+    pointInfo_->setText(QStringLiteral("Punkty: %1%2").arg(session.state().points.size()).arg(sel ? QStringLiteral("   Zaznaczone linie: %1").arg(sel) : QString()));
     const auto &lab = map_->labels();
     const auto crowded = std::count_if(lab.cbegin(), lab.cend(), [](const PlacedLabel &l) { return !l.ok; });
     crowdInfo_->setVisible(crowded > 0);
@@ -598,7 +632,8 @@ QString MainWindow::makeLines(const QString &layer, const LinesOptions &o)
             return QStringLiteral("Warstwa „%1” już istnieje.").arg(layer);
     const LinesResult r = polygonsToLines(session.drawing(), session.targets(), o);
     if (r.segs.isEmpty())
-        return QStringLiteral("Na widocznych warstwach nie ma zamkniętych poligonów.%1")
+        return QStringLiteral("%1 nie ma zamkniętych poligonów.%2")
+            .arg(session.selected().isEmpty() ? QStringLiteral("Na widocznych warstwach") : QStringLiteral("W zaznaczeniu"))
             .arg(r.openSkipped ? QStringLiteral(" Są otwarte polilinie (%1). Aby je rozbić, zaznacz odpowiednią opcję.").arg(r.openSkipped) : QString());
     static const QRgb colors[] = {qRgb(214, 51, 74), qRgb(0, 110, 200), qRgb(20, 140, 70), qRgb(150, 60, 190)};
     AddedLayer l;
@@ -618,7 +653,7 @@ void MainWindow::addAllVertices()
     Session::State s = session.state();
     const auto before = s.points.size();
     int n = 0;
-    addPoints(s.points, collectVertices(session.drawing(), session.targets()), prefix_->text(), start_->value(), &n);
+    addPoints(s.points, session.targetVertices(), prefix_->text(), start_->value(), &n);
     if (!n)
         return say(QStringLiteral("Nie ma nowych załamań do dodania."));
     for (auto i = before; i < s.points.size(); ++i)
@@ -874,7 +909,7 @@ void MainWindow::askLines()
     d.setWindowTitle(QStringLiteral("Poligony → linie"));
     auto *l = new QVBoxLayout(&d);
     const int sel = int(session.selected().size());
-    auto *what = new QLabel(sel ? QStringLiteral("Zaznaczone poligony: %1").arg(sel) : QStringLiteral("Wszystkie poligony na widocznych warstwach"));
+    auto *what = new QLabel(sel ? QStringLiteral("Tylko z zaznaczonych linii: %1").arg(sel) : QStringLiteral("Wszystkie poligony na widocznych warstwach"));
     l->addWidget(what);
     auto *name = new QLineEdit(freeLayerName(session.drawing(), session.state().added, QStringLiteral("LINIE")));
     auto *form = new QFormLayout;

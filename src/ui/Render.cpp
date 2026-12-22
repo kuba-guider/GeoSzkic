@@ -1,6 +1,7 @@
 #include "Render.h"
 #include "DxfReader.h"
 #include <QFontMetricsF>
+#include <QPainterPath>
 #include <cmath>
 
 // Light colours (e.g. yellow) are darkened because the background is white
@@ -66,7 +67,7 @@ void renderDrawing(QPainter &p, const Session &s, const ViewBox &v, const Render
         const double pad = q.type == Prim::Text ? q.height * double(q.text.size() + 2) : 0;
         if (hi.x() + pad < x0 || lo.x() - pad > x1 || hi.y() + pad < y0 || lo.y() - pad > y1)
             continue;
-        const bool sel = st.selection && s.selected().contains(i);
+        const bool sel = st.selection && s.isSelected(i);
         const QColor col = sel ? QColor(0, 110, 255) : readable(q.color);
         p.setPen(QPen(col, sel ? st.line * 3 : st.line, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
         p.setBrush(Qt::NoBrush);
@@ -84,10 +85,30 @@ void renderDrawing(QPainter &p, const Session &s, const ViewBox &v, const Render
         } else if (std::max(hi.x() - lo.x(), hi.y() - lo.y()) * v.scale < 0.7) {
             p.drawPoint(scr(q.pts[0]));
         } else {
+            if (!q.fill.isEmpty()) {
+                QPainterPath area; // odd-even filling keeps the holes empty
+                for (const QVector<QPointF> &loop : q.fill) {
+                    poly.clear();
+                    for (const QPointF &w : loop)
+                        poly.push_back(scr(w));
+                    area.addPolygon(poly);
+                    area.closeSubpath();
+                }
+                QColor light = col;
+                light.setAlpha(45);
+                p.fillPath(area, light);
+            }
             poly.clear();
             for (const QPointF &w : q.pts)
                 poly.push_back(scr(w));
             p.drawPolyline(poly);
+            if (!q.arrow.isEmpty()) {
+                poly.clear();
+                for (const QPointF &w : q.arrow)
+                    poly.push_back(scr(w));
+                p.setBrush(col);
+                p.drawPolygon(poly);
+            }
         }
     }
 

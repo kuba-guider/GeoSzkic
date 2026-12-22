@@ -6,6 +6,7 @@
 #include <QLineEdit>
 #include <QListWidget>
 #include <QTemporaryDir>
+#include <QStatusBar>
 #include <QToolBar>
 #include <QtTest>
 
@@ -490,6 +491,19 @@ private slots:
         w.session.markSaved();
     }
 
+    void lookAt() // only when a file is given: LOOK=...
+    {
+        const QString file = qEnvironmentVariable("LOOK");
+        if (file.isEmpty())
+            QSKIP("brak pliku LOOK");
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(file), QString());
+        w.findChild<MapView *>()->fit();
+        QTest::qWait(100);
+        shot(w, "look.png");
+    }
+
     void bigDrawing() // only when a file is given: BIG=...
     {
         const QString big = qEnvironmentVariable("BIG");
@@ -515,6 +529,24 @@ private slots:
         lap("rysowanie z punktami i liniami");
         QCOMPARE(w.saveDxf(dir_.filePath("big.dxf")), QString());
         lap("zapis");
+        const auto click = [&](int prim) {
+            QTest::mouseClick(map, Qt::LeftButton, {}, map->box().toScreen(w.session.toWorld(w.session.drawing().prims[prim].verts[0].p())).toPoint());
+            map->grab();
+        };
+        t.restart();
+        click(0);
+        lap("zaznaczenie, pierwsze");
+        click(80'000);
+        lap("zaznaczenie, drugie");
+        w.selectLayer(w.session.drawing().layers[w.session.drawing().prims[0].layer].name);
+        map->grab();
+        lap("cala warstwa");
+        w.session.clearSelection();
+        map->setMode(MapView::Measure);
+        click(0);
+        lap("punkt A");
+        click(80'000);
+        lap("punkt B");
     }
 
     void toolbarIcons()
@@ -543,7 +575,7 @@ private slots:
                 QVERIFY(std::abs(c.lightness() - w.palette().color(QPalette::WindowText).lightness()) < 10);
                 QVERIFY(a->toolTip().startsWith(QStringLiteral("<b>") + a->text().toHtmlEscaped()));
             }
-            QCOMPARE(n, 9);
+            QCOMPARE(n, 10);
         };
         for (const bool dark : {false, true}) {
             QPalette p = w.palette();
@@ -553,6 +585,250 @@ private slots:
             look();
             shot(*bar, dark ? "bar_dark.png" : "bar_light.png");
         }
+    }
+
+    void selectedLength()
+    {
+        MainWindow w;
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/../../examples/przylacze_energetyczne.dxf")), QString());
+        auto *map = w.findChild<MapView *>();
+        map->fit();
+        const auto line = [&](const char *layer) {
+            for (const Prim &p : w.session.drawing().prims)
+                if (w.session.drawing().layers[p.layer].name == QLatin1String(layer))
+                    return p;
+            return Prim{};
+        };
+        const auto click = [&](QPointF file) { QTest::mouseClick(map, Qt::LeftButton, {}, map->box().toScreen(w.session.toWorld(file)).toPoint()); };
+        const auto status = [&] { return w.statusBar()->currentMessage(); };
+        const Prim nn = line("LINIA_NN_ISTN"), gas = line("GAZ");
+        QVERIFY(nn.verts.size() == 4 && gas.verts.size() >= 2);
+        const auto len = [&](int i) { return QLineF(nn.verts[i].p(), nn.verts[i + 1].p()).length(); };
+        const double whole = len(0) + len(1) + len(2);
+
+        // selecting a line in the default mode shows its whole length
+        QCOMPARE(map->mode(), MapView::Select);
+        click(nn.verts[0].p() * 0.4 + nn.verts[1].p() * 0.6);
+        QCOMPARE(w.session.selected().size(), 1);
+        QVERIFY(std::abs(w.session.selected()[0].length - whole) < 1e-6);
+        QCOMPARE(status(), QStringLiteral("Długość linii: %1 m, warstwa LINIA_NN_ISTN").arg(whole, 0, 'f', 2));
+        shot(w, "10_selected.png");
+        // the length stays for as long as the line is selected
+        const QString text = status();
+        w.statusBar()->showMessage(QStringLiteral("inny komunikat"), 50);
+        QCOMPARE(status(), QStringLiteral("inny komunikat"));
+        QTRY_COMPARE(status(), text);
+        QTest::keyClick(&w, Qt::Key_Escape);
+        QCOMPARE(status(), text);
+        // a second line is added to the selection, clicking it again takes it away
+        const QPointF g = gas.verts[0].p() * 0.2 + gas.verts[1].p() * 0.8;
+        click(g);
+        QCOMPARE(w.session.selected().size(), 2);
+        QVERIFY(status().startsWith(QStringLiteral("Razem %1 m, linie: 2, ").arg(whole + w.session.selected()[1].length, 0, 'f', 2)));
+        click(g);
+        QCOMPARE(w.session.selected().size(), 1);
+        // points only from the selected line
+        w.addAllVertices();
+        QCOMPARE(w.session.state().points.size(), 4);
+        QCOMPARE(w.session.selected().size(), 1);
+        // hiding the layer drops the selection and its text
+        click(g);
+        click(g);
+        w.session.setLayerVisible(QStringLiteral("LINIA_NN_ISTN"), false);
+        QVERIFY(w.session.selected().isEmpty());
+        QVERIFY(!status().contains(QStringLiteral("LINIA_NN_ISTN")));
+        w.session.setLayerVisible(QStringLiteral("LINIA_NN_ISTN"), true);
+
+        // lines added by the user can be selected too
+        w.session.setAllVisible(true);
+        QCOMPARE(w.makeLines(QStringLiteral("NOWE"), {}), QString());
+        for (const Layer &l : w.session.drawing().layers)
+            w.session.setLayerVisible(l.name, false);
+        w.session.setLayerVisible(QStringLiteral("NOWE"), true);
+        const Segment one = w.session.state().added[0].segs[0];
+        click((one.a.p() + one.b.p()) / 2);
+        QCOMPARE(w.session.selected().size(), 1);
+        QCOMPARE(w.session.selected()[0].layer, QStringLiteral("NOWE"));
+        QVERIFY(w.session.targets().isEmpty() && !w.session.targetVertices().isEmpty());
+        QVERIFY(w.makeLines(QStringLiteral("INNE"), {}).contains(QStringLiteral("W zaznaczeniu")));
+        w.session.undo();
+        QVERIFY(w.session.selected().isEmpty());
+        w.session.setAllVisible(true);
+
+        // measuring through A, B, C, D; the right button takes points back
+        map->setMode(MapView::Measure);
+        const auto is = [&](int points) { // the legs drawn so far and their sum
+            double sum = 0;
+            for (int i = 0; i + 1 < points; ++i)
+                sum += len(i);
+            return map->legs().size() == std::max(0, points - 1) && std::abs(map->measured() - sum) < 1e-6;
+        };
+        const auto back = [&] { QTest::mouseClick(map, Qt::RightButton, {}, map->rect().center()); };
+        for (int i = 0; i < 4; ++i) {
+            click(nn.verts[i].p());
+            QVERIFY(is(i + 1));
+        }
+        QVERIFY(status().startsWith(QStringLiteral("A–B–C–D: razem %1 m").arg(whole, 0, 'f', 2)));
+        shot(w, "11_abcd.png");
+        back(); // D is gone, C is the last one
+        QVERIFY(is(3));
+        QVERIFY(status().startsWith(QStringLiteral("A–B–C: ")));
+        QTest::mouseClick(map, Qt::LeftButton, {}, QPoint(5, 5)); // a stray click changes nothing
+        QVERIFY(is(3));
+        click(nn.verts[3].p());
+        QVERIFY(is(4));
+        for (int i = 3; i >= 0; --i) {
+            back();
+            QVERIFY(is(i));
+        }
+        back(); // nothing left to take back
+        QVERIFY(is(0));
+        // swapped axes change the picture, not the measurement
+        click(nn.verts[0].p());
+        click(nn.verts[1].p());
+        w.session.setCrs(w.session.crs(), !w.session.swapped());
+        map->fit();
+        QVERIFY(is(2));
+        click(nn.verts[2].p());
+        QVERIFY(is(3));
+        w.session.setLayerVisible(QStringLiteral("LINIA_NN_ISTN"), false);
+        QVERIFY(is(0));
+        w.session.setLayerVisible(QStringLiteral("LINIA_NN_ISTN"), true);
+        click(nn.verts[0].p());
+        click(nn.verts[1].p());
+        // changing or replacing the drawing while measuring
+        w.deleteLayer(QStringLiteral("LINIA_NN_ISTN"));
+        map->grab();
+        QVERIFY(is(0));
+        w.session.undo();
+        click(nn.verts[0].p());
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        map->grab();
+        QVERIFY(is(0) && w.session.selected().isEmpty());
+        QVERIFY(!w.session.modified());
+    }
+
+    void wholeLayerLength()
+    {
+        // 8 separate lines of 10 m, one of them drawn twice, one closed outline and a block with a line
+        const auto line = [](int y, const char *layer) { return QStringLiteral("0\nLINE\n8\n%1\n10\n0\n20\n%2\n11\n10\n21\n%2\n").arg(QLatin1String(layer)).arg(y); };
+        QString dxf = QStringLiteral("0\nSECTION\n2\nBLOCKS\n0\nBLOCK\n2\nSYM\n10\n0\n20\n0\n") + line(0, "KABEL") + QStringLiteral("0\nENDBLK\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n");
+        for (int i = 0; i < 8; ++i)
+            dxf += line(i * 5, "KABEL");
+        dxf += line(0, "KABEL") + line(100, "INNA");
+        dxf += QStringLiteral("0\nLWPOLYLINE\n8\nKABEL\n90\n4\n70\n1\n10\n20\n20\n0\n10\n25\n20\n0\n10\n25\n20\n5\n10\n20\n20\n5\n");
+        dxf += QStringLiteral("0\nINSERT\n8\nKABEL\n2\nSYM\n10\n40\n20\n40\n0\nTEXT\n8\nOPIS\n10\n0\n20\n50\n40\n2\n1\nabc\n0\nENDSEC\n0\nEOF\n");
+        QFile f(dir_.filePath("kabel.dxf"));
+        QVERIFY(f.open(QIODevice::WriteOnly));
+        f.write(dxf.toUtf8());
+        f.close();
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(f.fileName()), QString());
+        w.session.setLayerVisible(QStringLiteral("KABEL"), false);
+        const auto total = [&] {
+            double r = 0;
+            for (const WholeLine &l : w.session.selected())
+                r += l.length;
+            return r;
+        };
+        const auto status = [&] { return w.statusBar()->currentMessage(); };
+        w.selectLayer(QStringLiteral("KABEL"));
+        QVERIFY(w.session.layerVisible(QStringLiteral("KABEL")));
+        QCOMPARE(w.session.selected().size(), 9);
+        QVERIFY(std::abs(total() - 100) < 1e-6);
+        QVERIFY2(status().contains(QStringLiteral("Razem 100.00 m (w tym obwody 20.00 m), linie: 9, warstwa KABEL")), qPrintable(status()));
+        QVERIFY(w.statusBar()->toolTip().contains(QStringLiteral("symbole i wypełnienia: 1")));
+        // clicking a line takes it out of the total
+        auto *map = w.findChild<MapView *>();
+        map->fit();
+        QTest::mouseClick(map, Qt::LeftButton, {}, map->box().toScreen(w.session.toWorld({5, 35})).toPoint());
+        QVERIFY(std::abs(total() - 90) < 1e-6);
+        // choosing another layer replaces the selection; a layer without lines changes nothing
+        w.selectLayer(QStringLiteral("INNA"));
+        QCOMPARE(w.session.selected().size(), 1);
+        w.selectLayer(QStringLiteral("OPIS"));
+        QVERIFY(status().contains(QStringLiteral("nie ma linii")));
+        QCOMPARE(w.session.selected().size(), 1);
+        QVERIFY(!w.session.modified());
+
+        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/../../examples/przylacze_energetyczne.dxf")), QString());
+        w.selectLayer(QStringLiteral("WODOCIAG"));
+        QVERIFY(std::abs(total() - 130) < 0.02);
+        QTest::qWait(50);
+        shot(w, "12_layer.png");
+        QTest::mouseClick(map, Qt::LeftButton, {}, QPoint(5, 5)); // nothing there
+        QVERIFY(w.session.selected().isEmpty() && status().isEmpty() && w.statusBar()->toolTip().isEmpty());
+    }
+
+    void leadersOnPaper()
+    {
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(data("leaders_r2010.dxf")), QString());
+        w.addAllVertices();
+        for (const PlacedLabel &l : w.findChild<MapView *>()->labels()) // numbers keep off the leaders
+            for (const Prim &p : w.session.drawing().prims)
+                for (qsizetype i = 1; p.leader && l.ok && i < p.pts.size(); ++i) {
+                    const QLineF seg(w.session.toWorld(p.pts[i - 1]), w.session.toWorld(p.pts[i]));
+                    for (int k = 0; k <= 50; ++k)
+                        QVERIFY(!l.box.contains(seg.pointAt(k / 50.0)));
+                }
+        QTest::qWait(50);
+        shot(w, "13_leaders.png");
+        w.session.setSketch(500, 2.0);
+        QPrinter pr(QPrinter::HighResolution);
+        pr.setOutputFormat(QPrinter::PdfFormat);
+        const QString pdf = qEnvironmentVariable("SHOTS", dir_.path()) + QStringLiteral("/leaders.pdf");
+        pr.setOutputFileName(pdf);
+        printSession(pr, w.session, w.points, w.printSettings);
+        QVERIFY(QFileInfo(pdf).size() > 3000);
+        // deleting the layer takes its leaders along
+        w.deleteLayer(QStringLiteral("OPISY"));
+        const QString out = dir_.filePath("no_leaders.dxf");
+        QCOMPARE(w.saveDxf(out), QString());
+        for (const Prim &p : readDxfFile(out).prims)
+            QVERIFY(!p.leader);
+        w.session.markSaved();
+    }
+
+    void hatchPolygons()
+    {
+        // a drawing made of hatches only, as exported by some GIS programs
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(data("hatches_r2010.dxf")), QString());
+        QCOMPARE(w.makeLines(QStringLiteral("LINIE"), {}), QString());
+        QVERIFY(w.session.state().added[0].segs.size() > 20);
+        QTest::qWait(50);
+        shot(w, "14_hatches.png");
+        w.session.undo();
+        w.selectLayer(QStringLiteral("DZIALKI"));
+        QCOMPARE(w.session.selected().size(), 3);
+        // next to real lines hatches are only a filling
+        QFile f(data("hatches_r2010.dxf"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QByteArray dxf = f.readAll();
+        const qsizetype at = dxf.indexOf("HATCH", dxf.indexOf("ENTITIES")) - 5;
+        const qsizetype zero = dxf.lastIndexOf('0', dxf.indexOf("HATCH", at));
+        dxf.insert(dxf.lastIndexOf('\n', zero) + 1, "0\nLINE\n5\nFFF1\n100\nAcDbEntity\n8\nDZIALKI\n100\nAcDbLine\n10\n5589400\n20\n5957890\n11\n5589450\n21\n5957890\n");
+        QFile o(dir_.filePath("mixed.dxf"));
+        QVERIFY(o.open(QIODevice::WriteOnly));
+        o.write(dxf);
+        o.close();
+        QCOMPARE(w.openFile(o.fileName()), QString());
+        QCOMPARE(w.session.targets().size(), 1);
+        w.selectLayer(QStringLiteral("DZIALKI"));
+        QCOMPARE(w.session.selected().size(), 1);
+        QVERIFY(std::abs(w.session.selected()[0].length - 50) < 1e-6);
+        // an unsupported file says what is inside
+        QFile u(dir_.filePath("wipeout.dxf"));
+        QVERIFY(u.open(QIODevice::WriteOnly));
+        u.write("0\nSECTION\n2\nENTITIES\n0\nWIPEOUT\n8\n0\n0\nENDSEC\n0\nEOF\n");
+        u.close();
+        QVERIFY(w.openFile(u.fileName()).contains(QStringLiteral("WIPEOUT (1)")));
     }
 
     void badFileKeepsCurrent()

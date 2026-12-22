@@ -15,10 +15,11 @@ Natywny program dla geodetów do pracy z rysunkami DXF. Pokazuje rysunek, rozbij
 
 ## Funkcje
 
-- **Podgląd** z włączaniem warstw; prawy przycisk na warstwie pozwala ją usunąć albo wyeksportować do osobnego DXF
+- **Podgląd** z włączaniem warstw; prawy przycisk na warstwie pozwala poznać łączną długość jej linii, usunąć ją albo wyeksportować do osobnego DXF
 - **Poligony → linie** na nowej warstwie; wspólne boki powstają raz, a łuki pozostają łukami
 - **Punkty** przyciągane do załamań lub wczytywane z TXT/CSV, zapisywane na wybranej warstwie
 - **Numery punktów**, które omijają linie, opisy, punkty i siebie nawzajem, i które można przeciągać
+- **Długość zaznaczonej linii** od początku do końca, także złożonej z kilku kawałków na jednej warstwie, albo suma odcinków między klikniętymi punktami A, B, C…; w metrach ze współrzędnych pliku
 - **Wydruk i PDF** od A4 do A0 w dowolnej skali, z opcjonalną ramką, tabelką i wykazem współrzędnych
 - **Układy współrzędnych**: PL-2000 strefy 5–8 i PL-1992, rozpoznawane automatycznie
 - **Cofanie i ponawianie** (200 kroków) oraz kopia robocza na wypadek awarii
@@ -75,6 +76,7 @@ Kod jest podzielony na dwie biblioteki statyczne, dzięki czemu rdzeń można te
 | `DxfWriter` | Dopisywanie do oryginalnych bajtów i usuwanie z nich |
 | `Crs` | Rozpoznawanie i przeliczanie układów |
 | `PointsIO` | Odczyt plików z punktami, zgadywanie układu i kolejności kolumn |
+| `Measure` | Długości całych linii i najkrótsza droga po liniach od A do B |
 | `Tools` | Poligony na linie, zbieranie załamań, numeracja punktów |
 
 **`geoui`** (`src/ui`)
@@ -98,8 +100,8 @@ Plik jest dzielony na pary kod/wartość z zapamiętaną pozycją w bajtach. Od 
 
 | Obsługa | Obiekty |
 |---|---|
-| Rysowane | `LINE`, `LWPOLYLINE`, `POLYLINE`, `CIRCLE`, `ARC`, `ELLIPSE`, `SPLINE`, `POINT`, `TEXT`, `MTEXT`, `ATTRIB`, `SOLID`, `TRACE`, `3DFACE`, `INSERT`, `DIMENSION` |
-| Zliczane i zgłaszane, ale nierysowane | wszystkie pozostałe, np. `HATCH`, oraz siatki zapisane jako polilinie |
+| Rysowane | `LINE`, `LWPOLYLINE`, `POLYLINE`, `CIRCLE`, `ARC`, `ELLIPSE`, `SPLINE`, `POINT`, `TEXT`, `MTEXT`, `ATTRIB`, `SOLID`, `TRACE`, `3DFACE`, `INSERT`, `DIMENSION`, `LEADER`, `HATCH` (jasne wypełnienie i obrys, bez wzoru) |
+| Zliczane i zgłaszane, ale nierysowane | wszystkie pozostałe, np. `MULTILEADER`, oraz siatki zapisane jako polilinie |
 | Pomijane | przestrzeń papieru, obiekty niewidoczne, `ATTDEF`, `VIEWPORT` |
 
 Zagnieżdżone bloki są rozwijane do 16 poziomów, razem z szykami, nierówną skalą i odbitym układem obiektu (`230 = -1`). Inne kierunki wyciągnięcia (extrusion) nie są uwzględniane. Limit to 3 miliony obiektów na rysunek.

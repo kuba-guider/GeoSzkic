@@ -44,6 +44,25 @@ struct Block {
     double x = 0, y = 0;
 };
 
+// The part of a dimension style that leaders use; DXF codes of the DIMSTYLE table
+struct DimStyle {
+    double scale = 1, arrow = 0.18, gap = 0.09; // 40, 41, 147
+    int above = 0, color = 0;                    // 77, 176
+    QByteArray block;                            // 341, handle of the arrow block
+    void set(int code, const QByteArray &v)
+    {
+        switch (code) {
+        case 40: scale = v.toDouble(); break;
+        case 41: arrow = v.toDouble(); break;
+        case 147: gap = v.toDouble(); break;
+        case 77: above = v.toInt(); break;
+        case 176: color = v.toInt(); break;
+        case 341: block = v.toUpper(); break;
+        default: break;
+        }
+    }
+};
+
 struct Ctx {
     Affine m;
     int layer = -1;      // layer of the insert (for block entities on layer 0)
@@ -98,6 +117,8 @@ private:
     QHash<QString, Block> blocks_;
     QHash<QString, int> layerIdx_;
     QHash<QPair<int, int>, int> insertIdx_;
+    QHash<QString, DimStyle> dimStyles_;
+    QHash<QByteArray, QString> blockNames_; // by handle
 
     QByteArray val(qsizetype i) const { return tokenValue(raw_, t_[i]); }
     bool is(qsizetype i, int code, const char *v) const { return t_[i].code == code && val(i) == v; }
@@ -134,6 +155,21 @@ private:
     void tables(qsizetype b, qsizetype e)
     {
         for (qsizetype i = b; i < e; ++i) {
+            if (is(i, 0, "DIMSTYLE")) {
+                const Ent x = entAt(i, e);
+                DimStyle s;
+                for (qsizetype k = x.b + 1; k < x.e; ++k)
+                    s.set(t_[k].code, val(k));
+                dimStyles_.insert(decode(str(x, 2)).toUpper(), s);
+                i = x.e - 1;
+                continue;
+            }
+            if (is(i, 0, "BLOCK_RECORD")) {
+                const Ent x = entAt(i, e);
+                blockNames_.insert(str(x, 5).toUpper(), decode(str(x, 2)).toUpper());
+                i = x.e - 1;
+                continue;
+            }
             if (!is(i, 0, "LAYER"))
                 continue;
             const Ent x = entAt(i, e);
@@ -233,12 +269,18 @@ private:
         if (q.isEmpty())
             return;
         double x0 = q[0].x(), x1 = x0, y0 = q[0].y(), y1 = y0;
-        for (const QPointF &v : q) {
-            x0 = std::min(x0, v.x());
-            x1 = std::max(x1, v.x());
-            y0 = std::min(y0, v.y());
-            y1 = std::max(y1, v.y());
-        }
+        const auto grow = [&](const QVector<QPointF> &part) {
+            for (const QPointF &v : part) {
+                x0 = std::min(x0, v.x());
+                x1 = std::max(x1, v.x());
+                y0 = std::min(y0, v.y());
+                y1 = std::max(y1, v.y());
+            }
+        };
+        grow(p.pts);
+        grow(p.arrow);
+        for (const QVector<QPointF> &loop : std::as_const(p.fill))
+            grow(loop);
         p.box = QRectF(x0, y0, x1 - x0, y1 - y0);
         ++d_.layers[p.layer].count;
         d_.prims.push_back(std::move(p));
@@ -272,8 +314,14 @@ private:
 
     void finishPolyline(Prim &p, const Ctx &c)
     {
+        if (buildPolyline(p, c))
+            add(std::move(p));
+    }
+
+    bool buildPolyline(Prim &p, const Ctx &c)
+    {
         if (p.verts.size() < 2)
-            return;
+            return false;
         const auto near = [](const Vertex &a, const Vertex &b) { return std::hypot(a.x - b.x, a.y - b.y) < 0.0005; };
         // A repeated last vertex means the polyline is closed
         if (p.verts.size() > 3 && near(p.verts.first(), p.verts.last())) {
@@ -286,7 +334,7 @@ private:
         p.pts.push_back(p.verts[0].p());
         for (qsizetype i = 0; i < (p.closed ? n : n - 1); ++i)
             flattenBulge(p.verts[i].p(), p.verts[(i + 1) % n].p(), p.bulge[i], p.pts);
-        add(std::move(p));
+        return true;
     }
 
     static QString cleanText(QString s)
@@ -498,6 +546,10 @@ private:
             setTextDir(p, c.m, a, num(x, 40, 1));
             if (!p.text.trimmed().isEmpty())
                 add(std::move(p));
+        } else if (t == "HATCH") {
+            hatch(x, c);
+        } else if (t == "LEADER") {
+            leader(x, c);
         } else if (t == "INSERT" || t == "DIMENSION") {
             insert(x, c, t == "DIMENSION");
         } else {
@@ -551,6 +603,215 @@ private:
             }
     }
 
+    // The boundary of a hatch is a list of values that only make sense in their order
+    void hatch(const Ent &x, const Ctx &c)
+    {
+        const Affine m = ocs(x, c);
+        const double sign = m.det() < 0 ? -1 : 1;
+        qsizetype i = find(x, 91);
+        if (i < 0)
+            return;
+        const auto count = [&](qsizetype k) { return std::clamp(val(k).toInt(), 0, int(x.e - k)); };
+        // The value of the next pair if it has the given code
+        const auto next = [&](int code, double def = 0) {
+            if (i < x.e && t_[i].code == code)
+                return number(i++);
+            return def;
+        };
+        const int loops = count(i++);
+        QVector<Prim> out;
+        for (int l = 0; l < loops; ++l) {
+            while (i < x.e && t_[i].code != 92)
+                ++i;
+            if (i >= x.e)
+                break;
+            const int flags = int(number(i++));
+            Prim p = base(x, c);
+            p.hatch = p.closed = true;
+            QVector<QPair<QPointF, double>> v; // local coordinates and the bulge that follows
+            if (flags & 2) {
+                next(72);
+                next(73);
+                const int n = i < x.e && t_[i].code == 93 ? count(i++) : 0;
+                for (int k = 0; k < n && i < x.e && t_[i].code == 10; ++k) {
+                    const double px = next(10), py = next(20);
+                    v.push_back({{px, py}, next(42)});
+                }
+            } else {
+                const int n = i < x.e && t_[i].code == 93 ? count(i++) : 0;
+                for (int k = 0; k < n && i < x.e && t_[i].code == 72; ++k) {
+                    QVector<QPair<QPointF, double>> e = hatchEdge(int(number(i++)), i, x.e, next);
+                    if (e.size() < 2)
+                        continue;
+                    const auto gap = [](QPointF a, QPointF b) { return std::hypot(a.x() - b.x(), a.y() - b.y()); };
+                    if (!v.isEmpty()) {
+                        if (gap(v.last().first, e.last().first) < gap(v.last().first, e.first().first)) { // drawn backwards
+                            QVector<QPair<QPointF, double>> r;
+                            for (qsizetype q = e.size() - 1; q >= 0; --q)
+                                r.push_back({e[q].first, q ? -e[q - 1].second : 0});
+                            e = r;
+                        }
+                        if (gap(v.last().first, e.first().first) < 0.0005)
+                            v.removeLast();
+                    }
+                    v += e;
+                }
+            }
+            if (flags & 8) // the box around a text inside the hatch
+                continue;
+            for (const auto &[q, b] : std::as_const(v)) {
+                p.verts.push_back(vert(m, q.x(), q.y(), 0));
+                p.bulge.push_back(sign * b);
+            }
+            if (buildPolyline(p, c))
+                out.push_back(std::move(p));
+        }
+        if (out.isEmpty())
+            return;
+        for (const Prim &p : std::as_const(out))
+            out[0].fill.push_back(p.pts);
+        const int layer = out[0].layer;
+        for (Prim &p : out)
+            add(std::move(p));
+        d_.layers[layer].count -= int(out.size()) - 1; // one object in the file
+    }
+
+    template<typename Next>
+    QVector<QPair<QPointF, double>> hatchEdge(int type, qsizetype &i, qsizetype end, Next next)
+    {
+        QVector<QPair<QPointF, double>> r;
+        if (type == 1) {
+            const double x0 = next(10), y0 = next(20), x1 = next(11), y1 = next(21);
+            r = {{{x0, y0}, 0}, {{x1, y1}, 0}};
+        } else if (type == 2 || type == 3) {
+            const double cx = next(10), cy = next(20);
+            QPointF u, w;
+            if (type == 2) {
+                const double rad = next(40);
+                u = {rad, 0};
+                w = {0, rad};
+            } else {
+                const double ux = next(11), uy = next(21), k = next(40, 1);
+                u = {ux, uy};
+                w = {-uy * k, ux * k};
+            }
+            double a0 = next(50) * kPi / 180, a1 = next(51) * kPi / 180;
+            const bool ccw = next(73, 1) != 0;
+            if (a1 <= a0 + 1e-9)
+                a1 += 2 * kPi;
+            if (a1 - a0 > 2 * kPi + 1e-6)
+                a1 = a0 + 2 * kPi;
+            if (!ccw) { // clockwise edges store mirrored angles
+                a0 = -a0;
+                a1 = -a1;
+            }
+            // Circles as true arcs, ellipses as short lines
+            const int n = type == 2 ? (std::abs(a1 - a0) > kPi ? 2 : 1) : std::clamp(int(std::ceil(std::abs(a1 - a0) / (kPi / 36))), 2, 72);
+            const double bulge = type == 2 ? std::tan((a1 - a0) / n / 4) : 0;
+            for (int k = 0; k <= n; ++k) {
+                const double t = a0 + (a1 - a0) * k / n;
+                r.push_back({QPointF(cx, cy) + u * std::cos(t) + w * std::sin(t), k < n ? bulge : 0});
+            }
+        } else if (type == 4) {
+            const int deg = int(next(94, 3));
+            const bool rational = next(73) != 0;
+            next(74);
+            const int nk = std::clamp(int(next(95)), 0, int(end - i)), nc = std::clamp(int(next(96)), 0, int(end - i));
+            QVector<double> knots, weights;
+            QVector<QPointF> ctrl;
+            for (int k = 0; k < nk; ++k)
+                knots.push_back(next(40));
+            for (int k = 0; k < nc; ++k) {
+                const double px = next(10), py = next(20);
+                ctrl.push_back({px, py});
+                weights.push_back(next(42, 1));
+            }
+            Q_UNUSED(rational)
+            QVector<QPointF> pts = splinePoints(deg, knots, weights, ctrl);
+            for (const QPointF &q : pts.isEmpty() ? ctrl : pts)
+                r.push_back({q, 0});
+        }
+        return r;
+    }
+
+    void leader(const Ent &x, const Ctx &c)
+    {
+        DimStyle s = dimStyles_.value(decode(str(x, 3)).toUpper());
+        QVector<QPointF> v;
+        double px = 0;
+        for (qsizetype i = x.b + 1; i < x.e; ++i) {
+            if (t_[i].code == 10)
+                px = number(i);
+            else if (t_[i].code == 20)
+                v.push_back({px, number(i)});
+            else if (t_[i].code == 1000 && val(i) == "DSTYLE") // settings of this leader only
+                for (i += 2; i + 1 < x.e && t_[i].code == 1070; i += 2)
+                    s.set(val(i).toInt(), val(i + 1));
+        }
+        if (v.size() < 2)
+            return;
+        const double scale = std::isfinite(s.scale) && s.scale > 0 ? s.scale : 1;
+        const double arrow = std::isfinite(s.arrow) ? s.arrow * scale : 0;
+        // The line under (or over) the text
+        const double width = num(x, 41);
+        if (integer(x, 73, 3) == 0 && integer(x, 75, 1) && s.above && width > 0 && std::isfinite(s.gap)) {
+            QPointF h(num(x, 211, 1), num(x, 221));
+            if (integer(x, 74, 1) == 1)
+                h = -h;
+            v.push_back(v.last() + h * (width + s.gap * scale));
+        }
+        Prim p = base(x, c);
+        p.leader = true;
+        if (s.color > 0 && s.color < 256)
+            p.color = aciColor(s.color);
+        else if (s.color == 256)
+            p.color = d_.layers[p.layer].color;
+        const auto put = [&](QPointF q) { p.pts.push_back(c.m.map(q.x(), q.y())); };
+        put(v[0]);
+        for (qsizetype i = 1; i < v.size(); ++i) {
+            if (integer(x, 72, 0) == 1 && v.size() > 2) { // a smooth curve through the vertices
+                const QPointF a = v[i - 1], b = v[i], ta = (b - v[std::max<qsizetype>(i - 2, 0)]) / (i > 1 ? 2 : 1), tb = (v[std::min(i + 1, v.size() - 1)] - a) / (i + 1 < v.size() ? 2 : 1);
+                for (int k = 1; k < 12; ++k) {
+                    const double t = k / 12.0, t2 = t * t, t3 = t2 * t;
+                    put(a * (2 * t3 - 3 * t2 + 1) + ta * (t3 - 2 * t2 + t) + b * (3 * t2 - 2 * t3) + tb * (t3 - t2));
+                }
+            }
+            put(v[i]);
+        }
+
+        const QPointF back = v[1] - v[0];
+        const double len = std::hypot(back.x(), back.y());
+        const QString name = blockNames_.value(s.block);
+        // CAD programs leave the arrow out when the first part of the line is too short for it
+        const bool hasArrow = integer(x, 71, 1) && arrow > 0 && len >= 2 * arrow && name != QLatin1String("_NONE");
+        const auto own = name.isEmpty() ? blocks_.cend() : blocks_.constFind(name);
+        if (hasArrow && own == blocks_.cend()) {
+            const QPointF u = back / len * arrow, n(-u.y() / 6, u.x() / 6);
+            for (const QPointF &q : {v[0], v[0] + u + n, v[0] + u - n})
+                p.arrow.push_back(c.m.map(q.x(), q.y()));
+        }
+        Ctx in = c;
+        in.layer = p.layer;
+        in.color = p.color;
+        in.depth = c.depth + 1;
+        add(std::move(p));
+        if (hasArrow && own != blocks_.cend() && c.depth < 16) { // dots, open arrows...
+            const Block bl = *own;
+            const QPointF u = -back / len * arrow;
+            in.m = c.m.after(Affine{u.x(), u.y(), -u.y(), u.x(), v[0].x(), v[0].y()});
+            const qsizetype first = d_.prims.size();
+            entities(bl.b, bl.e, in);
+            for (qsizetype i = first; i < d_.prims.size(); ++i) {
+                Prim &q = d_.prims[i];
+                q.leader = true;
+                q.polyline = false;
+                q.verts.clear();
+                q.bulge.clear();
+                --d_.layers[q.layer].count;
+            }
+        }
+    }
+
     void spline(const Ent &x, const Ctx &c)
     {
         Prim p = base(x, c);
@@ -571,21 +832,27 @@ private:
             else if (code == 21)
                 fit.push_back({px, number(i)});
         }
+        const QVector<QPointF> pts = splinePoints(deg, knots, w, ctrl);
+        for (const QPointF &q : !pts.isEmpty() ? pts : fit.isEmpty() ? ctrl : fit)
+            p.pts.push_back(c.m.map(q.x(), q.y()));
+        add(std::move(p));
+    }
+
+    // Empty when the data does not describe a spline
+    static QVector<QPointF> splinePoints(int deg, const QVector<double> &knots, QVector<double> w, const QVector<QPointF> &ctrl)
+    {
+        QVector<QPointF> r;
         const qsizetype n = ctrl.size();
-        if (deg < 1 || deg > 10 || n <= deg || knots.size() < n + deg + 1) {
-            for (const QPointF &q : fit.isEmpty() ? ctrl : fit)
-                p.pts.push_back(c.m.map(q.x(), q.y()));
-            add(std::move(p));
-            return;
-        }
+        if (deg < 1 || deg > 10 || n <= deg || knots.size() < n + deg + 1)
+            return r;
         if (w.size() != n)
             w.fill(1.0, n);
         for (qsizetype s = deg; s < n; ++s) { // each knot span separately
             const double u0 = knots[s], u1 = knots[s + 1];
             if (u1 <= u0)
                 continue;
-            for (int j = p.pts.isEmpty() ? 0 : 1; j <= 12; ++j) {
-                const double u = u0 + (u1 - u0) * j / 12;
+            for (int j = r.isEmpty() ? 0 : 1; j <= 24; ++j) {
+                const double u = u0 + (u1 - u0) * j / 24;
                 double dx[11], dy[11], dw[11];
                 for (int k = 0; k <= deg; ++k) {
                     const qsizetype q = s - deg + k;
@@ -593,19 +860,19 @@ private:
                     dy[k] = ctrl[q].y() * w[q];
                     dw[k] = w[q];
                 }
-                for (int r = 1; r <= deg; ++r)
-                    for (int k = deg; k >= r; --k) {
-                        const double lo = knots[s - deg + k], hi = knots[s + 1 + k - r];
+                for (int h = 1; h <= deg; ++h)
+                    for (int k = deg; k >= h; --k) {
+                        const double lo = knots[s - deg + k], hi = knots[s + 1 + k - h];
                         const double al = hi > lo ? (u - lo) / (hi - lo) : 0;
                         dx[k] = (1 - al) * dx[k - 1] + al * dx[k];
                         dy[k] = (1 - al) * dy[k - 1] + al * dy[k];
                         dw[k] = (1 - al) * dw[k - 1] + al * dw[k];
                     }
                 if (dw[deg] != 0)
-                    p.pts.push_back(c.m.map(dx[deg] / dw[deg], dy[deg] / dw[deg]));
+                    r.push_back({dx[deg] / dw[deg], dy[deg] / dw[deg]});
             }
         }
-        add(std::move(p));
+        return r;
     }
 };
 

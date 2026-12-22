@@ -1,6 +1,7 @@
 #include "Session.h"
 #include "DxfReader.h"
 #include "Labels.h"
+#include "Tools.h"
 #include <QJsonArray>
 #include <algorithm>
 
@@ -8,13 +9,20 @@ void Session::load(const QString &path)
 {
     Drawing d = readDxfFile(path); // on error the current drawing is kept
     if (d.prims.isEmpty())
-        throw DxfError(QStringLiteral("W pliku nie ma obiektów, które program potrafi pokazać."));
+    {
+        QStringList l;
+        for (auto it = d.skipped.cbegin(); it != d.skipped.cend(); ++it)
+            l << it.key() + QStringLiteral(" (%1)").arg(it.value());
+        throw DxfError(l.isEmpty() ? QStringLiteral("Rysunek w tym pliku jest pusty.")
+                                   : QStringLiteral("Program nie potrafi jeszcze pokazać obiektów z tego pliku: ") + l.join(QStringLiteral(", ")) + u'.');
+    }
     drawing_ = std::move(d);
     path_ = path;
     state_ = {};
     undo_.clear();
     redo_.clear();
     selected_.clear();
+    selectedPrims_.clear();
     hidden_.clear();
     modified_ = false;
     // Guess the coordinate system from the median position of all objects
@@ -182,13 +190,36 @@ void Session::syncRemoved()
 
 void Session::dropHiddenSelection()
 {
-    selected_.removeIf([this](int i) { return !drawing_.isShown(drawing_.prims[i]); });
+    selected_.removeIf([this](const WholeLine &l) {
+        const auto gone = [this](int i) { return !drawing_.isShown(drawing_.prims[i]); };
+        const auto same = [&](const AddedLayer &a) { return a.name.compare(l.layer, Qt::CaseInsensitive) == 0; };
+        return !layerVisible(l.layer) || std::any_of(l.prims.cbegin(), l.prims.cend(), gone)
+            || (!l.segs.isEmpty() && std::none_of(state_.added.cbegin(), state_.added.cend(), same));
+    });
+    syncSelection();
 }
 
-void Session::toggleSelected(int prim)
+void Session::syncSelection()
 {
-    if (!selected_.remove(prim))
-        selected_.insert(prim);
+    selectedPrims_.clear();
+    for (const WholeLine &l : std::as_const(selected_))
+        for (const int i : l.prims)
+            selectedPrims_.insert(i);
+}
+
+void Session::toggleSelected(const WholeLine &line)
+{
+    const auto same = [&](const WholeLine &l) { return l.layer == line.layer && l.prims == line.prims && l.pts == line.pts; };
+    if (!selected_.removeIf(same))
+        selected_.push_back(line);
+    syncSelection();
+    emit viewChanged();
+}
+
+void Session::setSelection(QVector<WholeLine> lines)
+{
+    selected_ = std::move(lines);
+    syncSelection();
     emit viewChanged();
 }
 
@@ -197,15 +228,28 @@ void Session::clearSelection()
     if (selected_.isEmpty())
         return;
     selected_.clear();
+    selectedPrims_.clear();
     emit viewChanged();
 }
 
 QVector<int> Session::targets() const
 {
+    // Hatches usually repeat an outline drawn next to them. Without a selection they are
+    // taken only from drawings that have nothing else.
+    const bool lines = std::any_of(drawing_.prims.cbegin(), drawing_.prims.cend(), [this](const Prim &p) { return !p.hatch && p.verts.size() > 1 && drawing_.isShown(p); });
     QVector<int> r;
     for (int i = 0; i < drawing_.prims.size(); ++i)
-        if (selected_.isEmpty() ? drawing_.isShown(drawing_.prims[i]) : selected_.contains(i))
+        if (selected_.isEmpty() ? drawing_.isShown(drawing_.prims[i]) && !(lines && drawing_.prims[i].hatch) : selectedPrims_.contains(i))
             r.push_back(i);
+    return r;
+}
+
+QVector<Vertex> Session::targetVertices() const
+{
+    QVector<Vertex> r = collectVertices(drawing_, targets());
+    for (const WholeLine &l : selected_)
+        for (const Segment &g : l.segs)
+            r << g.a << g.b;
     return r;
 }
 

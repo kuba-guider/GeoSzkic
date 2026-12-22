@@ -2,8 +2,10 @@
 #include "DxfReader.h"
 #include "DxfWriter.h"
 #include "PointsIO.h"
+#include "Measure.h"
 #include "Tools.h"
 #include <QtTest>
+#include <numeric>
 #include <cmath>
 
 static QByteArray lw(const char *flags, const QByteArray &body)
@@ -161,6 +163,143 @@ private slots:
         QVERIFY(!g.eastFirst && g.crs == Crs::S6 && g.distance < 50);
         const QPointF q = importedPosition(t.pts[0], g.crs, g.eastFirst, Crs::S5);
         QVERIFY(std::hypot(q.x() - 5589388, q.y() - 5957928) < 0.001);
+    }
+    void measuring()
+    {
+        const auto near = [](double a, double b) { return std::abs(a - b) < 1e-6; };
+        QVERIFY(near(bulgeLength({0, 0}, {10, 0}, 1), 5 * M_PI)); // half circle
+        QVERIFY(near(bulgeLength({0, 0}, {3, 4}, 0), 5));
+        QVector<QPointF> c;
+        for (int i = 0; i <= 90; ++i)
+            c.push_back({100 * std::cos(i * M_PI / 90), 100 * std::sin(i * M_PI / 90)});
+        QVERIFY(std::abs(curveLength(c) - 100 * M_PI) < 1e-4);
+
+        const auto seg = [](double x0, double y0, double x1, double y1, double b = 0) { return Segment{{x0, y0}, {x1, y1}, b}; };
+        const Drawing none;
+        // three pieces drawn in different directions, one of them twice
+        QVector<AddedLayer> a{{QStringLiteral("W"), 0, {seg(0, 0, 10, 0), seg(10, 20, 10, 0), seg(0, 0, 10, 0), seg(10, 20, 40, 20)}}};
+        auto w = wholeLines(none, a);
+        QCOMPARE(w.size(), 1);
+        QVERIFY(near(w[0].length, 60) && !w[0].closed);
+        QCOMPARE(w[0].pts.size(), 4);
+        // another layer is another line
+        a.push_back({QStringLiteral("G"), 0, {seg(40, 20, 50, 20)}});
+        QCOMPARE(wholeLines(none, a).size(), 2);
+        // a fork ends the line
+        a[0].segs.push_back(seg(10, 0, 30, 0));
+        QCOMPARE(wholeLines(none, a).size(), 4);
+        // a closed outline built from lines
+        w = wholeLines(none, {{QStringLiteral("O"), 0, {seg(0, 0, 10, 0), seg(10, 0, 10, 5), seg(0, 5, 10, 5), seg(0, 5, 0, 0)}}});
+        QCOMPARE(w.size(), 1);
+        QVERIFY(w[0].closed && near(w[0].length, 30));
+
+        // a connection that ends in the middle of the main
+        const QVector<AddedLayer> t{{QStringLiteral("W"), 0, {seg(0, 0, 100, 0), seg(30, 0, 30, 40), seg(500, 0, 510, 0), seg(100, 0, 110, 0, 1)}}};
+        const LineNet net(none, t, QStringLiteral("w"));
+        const auto at = [&](double x, double y) { return *net.nearest({x, y}, 0.5, 2); };
+        auto p = net.path(at(30, 40), at(100, 0));
+        QVERIFY(p && near(p->length, 110));
+        QCOMPARE(p->pts.first(), QPointF(30, 40));
+        QCOMPARE(p->pts.last(), QPointF(100, 0));
+        p = net.path(at(20, 1), at(30, 25)); // places between vertices
+        QVERIFY(p && near(p->length, 35));
+        p = net.path(at(50, 0), at(75, 0)); // within one line, both ways
+        QVERIFY(p && near(p->length, 25));
+        p = net.path(at(75, 0), at(50, 0));
+        QVERIFY(p && near(p->length, 25) && p->pts.first() == QPointF(75, 0));
+        p = net.path(at(0, 0), at(110, 0)); // through an arc
+        QVERIFY(p && near(p->length, 100 + 5 * M_PI));
+        QVERIFY(!net.path(at(0, 0), at(505, 0)));
+        QVERIFY(!net.nearest({0, 50}, 1, 1));
+
+        // around a closed outline the shorter way is taken; the drawn way has the same length
+        const Drawing d = readDxf(file(lw("1", v(0, 0) + v(40, 0) + v(40, 10) + v(0, 10))));
+        w = wholeLines(d, {});
+        QCOMPARE(w.size(), 1);
+        QVERIFY(w[0].closed && near(w[0].length, 100));
+        const LineNet box(d, {}, w[0].layer);
+        const auto drawn = [](const QVector<QPointF> &pts) {
+            double r = 0;
+            for (qsizetype i = 1; i < pts.size(); ++i)
+                r += std::hypot(pts[i].x() - pts[i - 1].x(), pts[i].y() - pts[i - 1].y());
+            return r;
+        };
+        for (int i = 0; i < 20; ++i)
+            for (int k = 0; k < 20; ++k) {
+                const auto on = [](double q) { return q <= 40 ? QPointF(q, 0) : q <= 50 ? QPointF(40, q - 40) : q <= 90 ? QPointF(90 - q, 10) : QPointF(0, 100 - q); };
+                const auto r = box.path(*box.nearest(on(i * 5), 0.01, 0.1), *box.nearest(on(k * 5), 0.01, 0.1));
+                const double q = std::abs(i - k) * 5;
+                QVERIFY(r && near(r->length, std::min(q, 100 - q)));
+                QVERIFY(near(drawn(r->pts), r->length));
+            }
+    }
+    void leaders()
+    {
+        // expected values: the same file rendered by ezdxf
+        const Drawing d = readDxfFile(QStringLiteral(TEST_DATA "/leaders_r2010.dxf"));
+        QVERIFY(d.skipped.isEmpty());
+        QVector<Prim> l;
+        for (const Prim &p : d.prims)
+            if (p.leader)
+                l.push_back(p);
+        const auto is = [](const QVector<QPointF> &pts, std::initializer_list<QPointF> want) {
+            return pts.size() == qsizetype(want.size()) && std::equal(pts.cbegin(), pts.cend(), want.begin(), [](QPointF a, QPointF b) {
+                return std::hypot(a.x() - 5589400 - b.x(), a.y() - 5957900 - b.y()) < 0.005; // ezdxf rounds the arrow angle
+            });
+        };
+        QVERIFY(l.size() > 7); // 7 leaders and the parts of a dot
+        QVERIFY(is(l[0].pts, {{0, 0}, {5, 10}, {7, 10}, {11.6, 10}}));      // with the line under the text
+        QVERIFY(is(l[0].arrow, {{0, 0}, {0.15, 0.484}, {0.297, 0.41}}));
+        QVERIFY(is(l[1].pts, {{40, 5}, {35, 15}, {33, 15}, {28.4, 15}}));   // text on the left
+        QVERIFY(is(l[2].arrow, {{80, 0}, {80.45, 1.452}, {80.891, 1.231}})); // its own arrow size
+        QVERIFY(l[3].pts.size() > 20 && !l[3].arrow.isEmpty());             // curve
+        QVERIFY(is({l[3].pts.first(), l[3].pts.last()}, {{60, 2.5}, {70, 14}}));
+        QVERIFY(is(l[4].pts, {{20, 2.5}, {20, -6}}) && l[4].arrow.isEmpty());
+        QVERIFY(is(l[5].pts, {{50, 3.75}, {50, -6}}) && l[5].arrow.isEmpty());
+        QVERIFY(is(l[6].pts, {{50, 3.5}, {50, 3.25}}));                     // from the dot block
+        QVERIFY(l.last().arrow.isEmpty());                                  // too short for an arrow
+        QCOMPARE(d.layers[d.findLayer(QStringLiteral("OPISY"))].count, 9);  // 7 leaders, 2 texts
+        // leaders have no length and no vertices to put points on
+        const auto w = wholeLines(d, {});
+        QCOMPARE(w.size(), 1);
+        QCOMPARE(w[0].layer, QStringLiteral("RURA"));
+        QVector<int> all(d.prims.size());
+        std::iota(all.begin(), all.end(), 0);
+        QCOMPARE(collectVertices(d, all).size(), 3);
+        // broken ones are harmless
+        for (const char *t : {"0\nLEADER\n8\nA\n", "0\nLEADER\n8\nA\n10\n1\n20\n1\n", "0\nLEADER\n8\nA\n10\n1\n20\n1\n10\n1\n20\n1\n1000\nDSTYLE\n",
+                              "0\nLEADER\n8\nA\n10\n1\n20\n1\n10\n9\n20\n1\n1000\nDSTYLE\n1002\n{\n1070\n41\n"})
+            readDxf(file(QByteArray(t)));
+    }
+    void hatches()
+    {
+        // length and area of every outline; expected values come from ezdxf
+        const Drawing d = readDxfFile(QStringLiteral(TEST_DATA "/hatches_r2010.dxf"));
+        QVERIFY(d.skipped.isEmpty());
+        const double want[][2] = {{140.000, 1200.000}, {40.000, 100.000}, {94.602, 627.006}, {102.840, 400.000}, {50.272, 201.113}, {54.167, 196.400}, {44.224, 78.558}, {51.955, 157.497}, {69.464, 159.283}, {64.721, 200.000}};
+        QCOMPARE(d.prims.size(), qsizetype(std::size(want)));
+        const auto w = wholeLines(d, {});
+        QCOMPARE(w.size(), d.prims.size());
+        for (qsizetype i = 0; i < w.size(); ++i) {
+            double area = 0;
+            const QPointF o = w[i].pts[0];
+            for (qsizetype k = 1; k < w[i].pts.size(); ++k) {
+                const QPointF a = w[i].pts[k - 1] - o, b = w[i].pts[k] - o;
+                area += (a.x() * b.y() - a.y() * b.x()) / 2;
+            }
+            QVERIFY(w[i].closed);
+            QVERIFY2(std::abs(w[i].length - want[i][0]) < want[i][0] * 0.003 && std::abs(std::abs(area) - want[i][1]) < want[i][1] * 0.005, qPrintable(QStringLiteral("%1: %2 %3").arg(i).arg(w[i].length).arg(area)));
+        }
+        QCOMPARE(d.prims[0].fill.size(), 2); // the outline and its hole
+        QVERIFY(d.prims[1].fill.isEmpty() && d.prims[1].hatch);
+        QCOMPARE(d.layers[d.findLayer(QStringLiteral("DZIALKI"))].count, 2);
+        // cut off at any place it must not crash or hang
+        QFile f(QStringLiteral(TEST_DATA "/hatches_r2010.dxf"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QByteArray all = f.readAll();
+        const qsizetype from = all.indexOf("ENTITIES");
+        for (qsizetype n = from + 10; n < all.size(); n += 211)
+            readDxf(all.left(n));
     }
     void layerNames()
     {
