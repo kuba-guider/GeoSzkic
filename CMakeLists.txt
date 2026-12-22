@@ -41,6 +41,16 @@ add_library(geoui STATIC
   src/ui/PrintDialog.cpp
   src/ui/Render.cpp
   src/ui/Session.cpp)
+qt_add_resources(geoui icons PREFIX /icons BASE src/ui/icons FILES
+  src/ui/icons/open.png
+  src/ui/icons/save.png
+  src/ui/icons/select.png
+  src/ui/icons/points.png
+  src/ui/icons/lines.png
+  src/ui/icons/fit.png
+  src/ui/icons/undo.png
+  src/ui/icons/redo.png
+  src/ui/icons/print.png)
 target_include_directories(geoui PUBLIC src/ui)
 target_link_libraries(geoui PUBLIC geocore Qt6::Widgets Qt6::PrintSupport)
 
