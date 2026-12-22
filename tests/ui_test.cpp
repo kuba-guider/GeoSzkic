@@ -220,10 +220,10 @@ private slots:
     {
         MainWindow w;
         w.show();
-        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/../../przyklady/przylacze_energetyczne.dxf")), QString());
+        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/../../examples/przylacze_energetyczne.dxf")), QString());
         QCOMPARE(int(w.session.crs()), 2177);
         QCOMPARE(w.session.sketchScale(), 500); // wide drawing: landscape A4
-        QFile f(QStringLiteral(TEST_DATA "/../../przyklady/punkty_pomiar.txt"));
+        QFile f(QStringLiteral(TEST_DATA "/../../examples/punkty_pomiar.txt"));
         QVERIFY(f.open(QIODevice::ReadOnly));
         const TextPoints t = parsePoints(f.readAll());
         QCOMPARE(t.pts.size(), 20);
@@ -254,7 +254,7 @@ private slots:
     void printOptions()
     {
         MainWindow w;
-        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/../../przyklady/przylacze_energetyczne.dxf")), QString());
+        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/../../examples/przylacze_energetyczne.dxf")), QString());
         w.addAllVertices();
         PrintSettings &o = w.printSettings;
         QVERIFY(o.frame && !o.footer && !o.table && o.landscape); // defaults
@@ -319,7 +319,7 @@ private slots:
     void pointLayers()
     {
         MainWindow w;
-        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/../../przyklady/przylacze_energetyczne.dxf")), QString());
+        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/../../examples/przylacze_energetyczne.dxf")), QString());
         QCOMPARE(w.pointLayer(), QStringLiteral("PUNKTY"));
         QVERIFY(!w.setPointLayer(QStringLiteral("a/b")).isEmpty());
         QCOMPARE(w.setPointLayer(QStringLiteral("PRZYLACZE_ENERG")), QString()); // existing layer
@@ -415,7 +415,7 @@ private slots:
     {
         MainWindow w;
         w.show();
-        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/../../przyklady/przylacze_energetyczne.dxf")), QString());
+        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/../../examples/przylacze_energetyczne.dxf")), QString());
         auto *list = w.findChild<QListWidget *>();
         const auto row = [&](const QString &name) -> QListWidgetItem * {
             for (int i = 0; i < list->count(); ++i)

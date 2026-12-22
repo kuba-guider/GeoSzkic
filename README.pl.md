@@ -37,7 +37,7 @@ brew install qtbase proj cmake ninja
 open dist/geoTools.app
 ```
 
-Na próbę otwórz `przyklady/przylacze_energetyczne.dxf` i wczytaj `przyklady/punkty_pomiar.txt`: to zmyślone przyłącze energetyczne z 20 punktami pomiaru w PL-2000, strefa 6.
+Na próbę otwórz `examples/przylacze_energetyczne.dxf` i wczytaj `examples/punkty_pomiar.txt`: to zmyślone przyłącze energetyczne z 20 punktami pomiaru w PL-2000, strefa 6.
 
 ## Architektura
 

@@ -22,7 +22,7 @@ $app = 'dist\geoTools'
 if (Test-Path $app) { Remove-Item $app -Recurse -Force }
 New-Item $app -ItemType Directory -Force | Out-Null
 Copy-Item build\Release\geoTools.exe, build\Release\*.dll $app
-Copy-Item przyklady $app -Recurse
+Copy-Item examples $app -Recurse
 Copy-Item packaging\THIRD_PARTY.txt $app
 Run windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime "$app\geoTools.exe"
 

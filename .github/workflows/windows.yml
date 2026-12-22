@@ -57,7 +57,7 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $env:QT_PLUGIN_PATH = ''; $env:QT_ROOT_DIR = ''
-          $app = Start-Process "$dir\geoTools.exe" -ArgumentList "`"$dir\przyklady\przylacze_energetyczne.dxf`"" -PassThru
+          $app = Start-Process "$dir\geoTools.exe" -ArgumentList "`"$dir\examples\przylacze_energetyczne.dxf`"" -PassThru
           Start-Sleep 8
           $app.Refresh()
           if ($app.HasExited) { throw "geoTools closed at start: $($app.ExitCode)" }
