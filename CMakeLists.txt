@@ -28,6 +28,7 @@ add_library(geocore STATIC
   src/core/Crs.cpp
   src/core/DxfReader.cpp
   src/core/DxfWriter.cpp
+  src/core/Measure.cpp
   src/core/PointsIO.cpp
   src/core/Tools.cpp)
 target_include_directories(geocore PUBLIC src/core)
@@ -48,6 +49,7 @@ qt_add_resources(geoui icons PREFIX /icons BASE src/ui/icons FILES
   src/ui/icons/points.png
   src/ui/icons/lines.png
   src/ui/icons/fit.png
+  src/ui/icons/lengths.png
   src/ui/icons/undo.png
   src/ui/icons/redo.png
   src/ui/icons/print.png)

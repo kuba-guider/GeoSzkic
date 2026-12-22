@@ -15,10 +15,11 @@ A native desktop tool for surveyors working with DXF drawings. It previews a dra
 
 ## Features
 
-- **Preview** with per-layer visibility; right-click a layer to delete it or export it to its own DXF
+- **Preview** with per-layer visibility; right-click a layer to get the total length of its lines, delete it or export it to its own DXF
 - **Polygons to lines** on a new layer, with shared sides output once and arcs kept as arcs
 - **Points** snapped to vertices or imported from TXT/CSV, saved on a layer you choose
 - **Point numbers** that avoid lines, texts, points and each other, and can be dragged
+- **Length of the selected line** from beginning to end, also when it is built from several pieces on one layer, or along the line through the clicked points A, B, C…; in metres from the file coordinates
 - **Print and PDF** from A4 to A0 at any scale, with an optional frame, title block and coordinate list
 - **Coordinate systems**: PL-2000 zones 5–8 and PL-1992, detected automatically
 - **Undo and redo** (200 steps) and a recovery copy after a crash
@@ -75,6 +76,7 @@ The code is split into two static libraries, so the core can be tested without a
 | `DxfWriter` | Appends to, and removes from, the original bytes |
 | `Crs` | Coordinate system detection and conversion |
 | `PointsIO` | Parsing point files and guessing their system and column order |
+| `Measure` | Lengths of whole lines and the shortest way along lines from A to B |
 | `Tools` | Polygons to lines, vertex collection, point numbering |
 
 **`geoui`** (`src/ui`)
@@ -98,8 +100,8 @@ The file is tokenized into group code/value pairs that keep their byte offsets. 
 
 | Handling | Entities |
 |---|---|
-| Drawn | `LINE`, `LWPOLYLINE`, `POLYLINE`, `CIRCLE`, `ARC`, `ELLIPSE`, `SPLINE`, `POINT`, `TEXT`, `MTEXT`, `ATTRIB`, `SOLID`, `TRACE`, `3DFACE`, `INSERT`, `DIMENSION` |
-| Counted and reported, not drawn | everything else, e.g. `HATCH`, and polyline meshes |
+| Drawn | `LINE`, `LWPOLYLINE`, `POLYLINE`, `CIRCLE`, `ARC`, `ELLIPSE`, `SPLINE`, `POINT`, `TEXT`, `MTEXT`, `ATTRIB`, `SOLID`, `TRACE`, `3DFACE`, `INSERT`, `DIMENSION`, `LEADER`, `HATCH` (light fill and outline, without the pattern) |
+| Counted and reported, not drawn | everything else, e.g. `MULTILEADER`, and polyline meshes |
 | Ignored | paper space, invisible entities, `ATTDEF`, `VIEWPORT` |
 
 Nested blocks are expanded up to 16 levels, including arrays, non-uniform scale and mirrored (`230 = -1`) coordinate systems. Other extrusion directions are not applied. Drawings are limited to 3 million primitives.

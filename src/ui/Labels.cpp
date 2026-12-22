@@ -158,6 +158,8 @@ private:
             if (p.type == Prim::Path) {
                 for (qsizetype i = 1; i < p.pts.size(); ++i)
                     add(at(p.pts[i - 1]), at(p.pts[i]), 0);
+                for (qsizetype i = 0; i < p.arrow.size(); ++i)
+                    add(at(p.arrow[i]), at(p.arrow[(i + 1) % p.arrow.size()]), 0);
             } else if (p.type == Prim::Point) {
                 add(at(p.pts[0]), at(p.pts[0]), z_.marker);
             } else {

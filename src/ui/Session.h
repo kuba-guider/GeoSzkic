@@ -1,6 +1,7 @@
 #pragma once
 #include "Crs.h"
 #include "Drawing.h"
+#include "Measure.h"
 #include <QJsonObject>
 #include <QObject>
 #include <QSet>
@@ -21,7 +22,8 @@ public:
     const QString &path() const { return path_; }
     const Drawing &drawing() const { return drawing_; }
     const State &state() const { return state_; }
-    const QSet<int> &selected() const { return selected_; }
+    const QVector<WholeLine> &selected() const { return selected_; }
+    bool isSelected(int prim) const { return selectedPrims_.contains(prim); }
     Crs crs() const { return crs_; }
     Crs outCrs() const { return outCrs_; }
     bool swapped() const { return swapped_; }
@@ -47,11 +49,13 @@ public:
     void setAllVisible(bool on);
     void deleteLayer(const QString &name); // undoable
     QVector<bool> visiblePoints() const;   // one entry per point
-    void toggleSelected(int prim);
+    void toggleSelected(const WholeLine &line);
+    void setSelection(QVector<WholeLine> lines);
     void clearSelection();
 
     // Objects to process: the selected ones or, with no selection, all visible ones.
     QVector<int> targets() const;
+    QVector<Vertex> targetVertices() const;
     QRectF visibleBox() const; // in display axes: x = east, y = north
 
     QPointF toWorld(QPointF p) const { return swapped_ ? QPointF(p.y(), p.x()) : p; }
@@ -72,7 +76,8 @@ private:
     Drawing drawing_;
     State state_;
     QVector<State> undo_, redo_;
-    QSet<int> selected_;
+    QVector<WholeLine> selected_;
+    QSet<int> selectedPrims_;
     Crs crs_ = Crs::Local, outCrs_ = Crs::Local;
     QSet<QString> hidden_; // hidden new layers, upper case
     bool swapped_ = false, modified_ = false;
@@ -82,4 +87,5 @@ private:
     bool ownsLayer(const QString &name) const; // a layer of the original drawing that still exists
     void syncRemoved();
     void dropHiddenSelection();
+    void syncSelection();
 };

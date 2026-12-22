@@ -33,6 +33,7 @@ public:
     // Saves one layer to its own DXF. note: what could not be included.
     QString exportLayer(const QString &layer, const QString &path, QString *note = nullptr);
     void deleteLayer(const QString &layer);
+    void selectLayer(const QString &name);
     QString exportPoints(const QString &path) const;
     struct ImportOptions {
         Crs crs = Crs::Local;
@@ -79,6 +80,7 @@ private:
     QTimer autosave_;
     std::unique_ptr<QLockFile> lock_;
     bool filling_ = false;
+    QString selectionText_; // length of the selected lines
 
     void buildToolbar();
     void paintIcons();
