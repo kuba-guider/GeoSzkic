@@ -1,13 +1,13 @@
 #!/bin/bash
-# Builds the self-contained app: dist/geoTools.app
+# Builds the self-contained app: dist/GeoSzkic.app
 set -euo pipefail
 cd "$(dirname "$0")/.."
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build --target geoTools
-OUT="${1:-dist/geoTools.app}" # optional output path
+cmake --build build --target GeoSzkic
+OUT="${1:-dist/GeoSzkic.app}" # optional output path
 mkdir -p "$(dirname "$OUT")"
 cmake -E rm -rf "$OUT"
-ditto build/geoTools.app "$OUT"
+ditto build/GeoSzkic.app "$OUT"
 macdeployqt "$OUT" -verbose=1
 # macdeployqt leaves Homebrew paths inside the libraries. Remove them
 # so the app needs nothing outside its own folder
@@ -21,7 +21,7 @@ find "$APP" -type f \( -name '*.dylib' -o -path '*/MacOS/*' -o -path '*.framewor
     [[ "$rp" == /opt/homebrew* || "$rp" == @loader_path/../../../* ]] && install_name_tool -delete_rpath "$rp" "$f" 2>/dev/null || true
   done
 done
-install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/MacOS/geoTools"
+install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/MacOS/GeoSzkic"
 mkdir -p "$APP/Resources"
 cp packaging/THIRD_PARTY.txt "$APP/Resources/"
 codesign --force --deep --sign - "$OUT"

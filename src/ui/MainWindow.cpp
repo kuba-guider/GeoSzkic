@@ -66,7 +66,7 @@ static QPixmap tinted(const QString &file, const QColor &color)
 
 MainWindow::MainWindow()
 {
-    setWindowTitle(QStringLiteral("geoTools"));
+    setWindowTitle(QStringLiteral("GeoSzkic"));
     setAcceptDrops(true);
     resize(QSize(1320, 900).boundedTo(screen()->availableSize() - QSize(40, 60)));
     map_ = new MapView(&session);
@@ -1127,7 +1127,7 @@ void MainWindow::sync()
         QString name = QFileInfo(project_.isEmpty() ? session.path() : project_).fileName();
         if (const auto n = session.parts().size())
             name += QStringLiteral(" + %1 DXF").arg(n);
-        setWindowTitle(name + (session.modified() ? QStringLiteral(" •") : QString()) + QStringLiteral(" – geoTools"));
+        setWindowTitle(name + (session.modified() ? QStringLiteral(" •") : QString()) + QStringLiteral(" – GeoSzkic"));
     }
 }
 
@@ -1445,13 +1445,13 @@ bool MainWindow::confirmDiscard()
 static QString projectNextTo(const QString &drawing)
 {
     const QFileInfo f(drawing);
-    return f.absolutePath() + u'/' + f.completeBaseName() + QStringLiteral(".geotools");
+    return f.absolutePath() + u'/' + f.completeBaseName() + QStringLiteral(".geoszkic");
 }
 
 QString MainWindow::saveProject(const QString &path)
 {
     if (!isProject(path))
-        return QStringLiteral("Plik projektu musi mieć rozszerzenie .geotools.");
+        return QStringLiteral("Plik projektu musi mieć rozszerzenie .geoszkic.");
     const QDir dir = QFileInfo(path).absoluteDir();
     // both ways of finding the drawing: next to the project and where it was
     const auto place = [&](const QString &p) { return QJsonObject{{"near", dir.relativeFilePath(p)}, {"path", QFileInfo(p).absoluteFilePath()}}; };
@@ -1460,7 +1460,7 @@ QString MainWindow::saveProject(const QString &path)
     for (const Session::Part &p : session.parts())
         parts.push_back(place(p.path));
     const Session::PointStyle &look = session.pointStyle();
-    const QJsonObject o{{"format", "geoTools"}, {"version", 1}, {"drawing", place(session.path())}, {"parts", parts}, {"work", work}, {"print", toJson(printSettings)},
+    const QJsonObject o{{"format", "GeoSzkic"}, {"version", 1}, {"drawing", place(session.path())}, {"parts", parts}, {"work", work}, {"print", toJson(printSettings)},
                         {"look", QJsonObject{{"shape", look.shape}, {"mm", look.mm}, {"color", double(look.color)}, {"withLines", session.hidesWithLines()}}}, {"pointLayer", pointLayer()}};
     if (const QString e = writeFile(path, QJsonDocument(o).toJson(QJsonDocument::Indented)); !e.isEmpty())
         return e;
@@ -1478,10 +1478,10 @@ static QJsonObject readProject(const QString &path, QString *error)
         return {};
     }
     const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
-    if (o["format"].toString() != QLatin1String("geoTools"))
-        *error = QStringLiteral("To nie jest plik projektu geoTools albo jest uszkodzony.");
+    if (o["format"].toString() != QLatin1String("GeoSzkic") && o["format"].toString() != QLatin1String("geoTools"))
+        *error = QStringLiteral("To nie jest plik projektu GeoSzkic albo jest uszkodzony.");
     else if (o["version"].toInt() > 1)
-        *error = QStringLiteral("Ten projekt zapisano w nowszej wersji geoTools. Zaktualizuj program.");
+        *error = QStringLiteral("Ten projekt zapisano w nowszej wersji GeoSzkic. Zaktualizuj program.");
     return error->isEmpty() ? o : QJsonObject{};
 }
 
@@ -1637,11 +1637,11 @@ bool MainWindow::askSaveProject(bool other)
 {
     QString p = other ? QString() : project_;
     if (p.isEmpty()) {
-        p = QFileDialog::getSaveFileName(this, QStringLiteral("Zapisz projekt"), project_.isEmpty() ? projectNextTo(session.path()) : project_, QStringLiteral("Projekt geoTools (*.geotools)"));
+        p = QFileDialog::getSaveFileName(this, QStringLiteral("Zapisz projekt"), project_.isEmpty() ? projectNextTo(session.path()) : project_, QStringLiteral("Projekt GeoSzkic (*.geoszkic)"));
         if (p.isEmpty())
             return false;
         if (!isProject(p))
-            p += QStringLiteral(".geotools");
+            p += QStringLiteral(".geoszkic");
     }
     const QString e = saveProject(p);
     if (!e.isEmpty())
@@ -1698,7 +1698,10 @@ void MainWindow::openWithPrompt(const QString &path)
     QSettings().setValue(QStringLiteral("dir"), QFileInfo(path).absolutePath());
     if (isProject(path))
         return openProjectWithPrompt(path);
-    if (const QString p = projectNextTo(path); QFileInfo(p).isFile()) {
+    QString p = projectNextTo(path);
+    if (!QFileInfo(p).isFile())
+        p.replace(p.size() - 9, 9, QStringLiteral(".geotools"));
+    if (QFileInfo(p).isFile()) {
         QMessageBox m(QMessageBox::Question, QStringLiteral("Otwórz rysunek"), QStringLiteral("Obok rysunku jest zapisany projekt z Twoją pracą. Wczytać go?"), QMessageBox::NoButton, this);
         auto *yes = m.addButton(QStringLiteral("Wczytaj projekt"), QMessageBox::AcceptRole);
         auto *no = m.addButton(QStringLiteral("Tylko rysunek"), QMessageBox::RejectRole);
@@ -1714,7 +1717,7 @@ void MainWindow::openWithPrompt(const QString &path)
 
 void MainWindow::askOpen()
 {
-    const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("Otwórz rysunek lub projekt"), QSettings().value(QStringLiteral("dir")).toString(), QStringLiteral("Rysunek DXF lub projekt (*.dxf *.DXF *.geotools)"));
+    const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("Otwórz rysunek lub projekt"), QSettings().value(QStringLiteral("dir")).toString(), QStringLiteral("Rysunek DXF lub projekt (*.dxf *.DXF *.geoszkic *.geotools)"));
     if (!p.isEmpty())
         openWithPrompt(p);
 }
@@ -1722,7 +1725,7 @@ void MainWindow::askOpen()
 bool MainWindow::askSaveDxf()
 {
     const QFileInfo src(session.path());
-    const QString p = QFileDialog::getSaveFileName(this, QStringLiteral("Zapisz jako nowy DXF"), src.absolutePath() + u'/' + src.completeBaseName() + QStringLiteral("_geoTools.dxf"),
+    const QString p = QFileDialog::getSaveFileName(this, QStringLiteral("Zapisz jako nowy DXF"), src.absolutePath() + u'/' + src.completeBaseName() + QStringLiteral("_GeoSzkic.dxf"),
                                                    QStringLiteral("Rysunek DXF (*.dxf)"));
     if (p.isEmpty())
         return false;

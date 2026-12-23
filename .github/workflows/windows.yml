@@ -53,14 +53,26 @@ jobs:
         shell: pwsh
         run: |
           $dir = "$env:RUNNER_TEMP\installed"
-          $p = Start-Process dist\geoTools-Setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/DIR=$dir" -Wait -PassThru
+          # First the last version with the old name: the new one has to replace it
+          $old = "$env:RUNNER_TEMP\old-setup.exe"
+          Invoke-WebRequest "https://github.com/$env:GITHUB_REPOSITORY/releases/download/v0.2.0/geoTools-Setup.exe" -OutFile $old
+          $p = Start-Process $old -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/DIR=$dir" -Wait -PassThru
+          if ($p.ExitCode -ne 0 -or -not (Test-Path "$dir\geoTools.exe")) { throw "Old installer failed: $($p.ExitCode)" }
+          $p = Start-Process dist\GeoSzkic-Setup.exe -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/CURRENTUSER', "/DIR=$dir" -Wait -PassThru
           if ($p.ExitCode -ne 0) { throw "Installer failed: $($p.ExitCode)" }
+          if (Test-Path "$dir\geoTools.exe") { throw 'The old program is still there' }
+          Add-Type -AssemblyName System.Drawing
+          $dot = [Drawing.Icon]::ExtractAssociatedIcon("$dir\GeoSzkic.exe").ToBitmap().GetPixel(5, 16)
+          if ($dot.B -lt 130 -or $dot.R -gt 60) { throw "The program has no icon of its own: $dot" }
+          $listed = @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' | Where-Object { $_.DisplayName -match 'geoTools|GeoSzkic' })
+          if ($listed.Count -ne 1 -or $listed[0].DisplayName -notmatch 'GeoSzkic') { throw "Installed programs: $($listed.DisplayName -join ', ')" }
+          if (Test-Path 'HKCU:\Software\Classes\geoTools.dxf') { throw 'The old file type is still registered' }
           $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
           $env:QT_PLUGIN_PATH = ''; $env:QT_ROOT_DIR = ''
-          $app = Start-Process "$dir\geoTools.exe" -ArgumentList "`"$dir\examples\przylacze_energetyczne.dxf`"" -PassThru
+          $app = Start-Process "$dir\GeoSzkic.exe" -ArgumentList "`"$dir\examples\przylacze_energetyczne.dxf`"" -PassThru
           Start-Sleep 8
           $app.Refresh()
-          if ($app.HasExited) { throw "geoTools closed at start: $($app.ExitCode)" }
+          if ($app.HasExited) { throw "GeoSzkic closed at start: $($app.ExitCode)" }
           "Window title: $($app.MainWindowTitle)"
           if ($app.MainWindowTitle -notlike '*przylacze_energetyczne.dxf*') { throw 'The drawing did not open' }
           $outside = $app.Modules | Where-Object { $_.FileName -notlike "$dir*" -and $_.FileName -notlike "$env:SystemRoot*" }
@@ -68,12 +80,12 @@ jobs:
           Stop-Process $app
           $u = Start-Process "$dir\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES' -Wait -PassThru
           Start-Sleep 3
-          if (Test-Path "$dir\geoTools.exe") { throw 'Uninstall left the program behind' }
+          if (Test-Path "$dir\GeoSzkic.exe") { throw 'Uninstall left the program behind' }
 
       - uses: actions/upload-artifact@v4
         with:
-          name: geoTools-Setup
-          path: dist/geoTools-Setup.exe
+          name: GeoSzkic-Setup
+          path: dist/GeoSzkic-Setup.exe
           if-no-files-found: error
 
       - uses: actions/upload-artifact@v4
@@ -93,7 +105,7 @@ jobs:
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: geoTools-Setup
-      - run: gh release create "$GITHUB_REF_NAME" geoTools-Setup.exe --repo "$GITHUB_REPOSITORY" --title "geoTools $GITHUB_REF_NAME" --generate-notes
+          name: GeoSzkic-Setup
+      - run: gh release create "$GITHUB_REF_NAME" GeoSzkic-Setup.exe --repo "$GITHUB_REPOSITORY" --title "GeoSzkic $GITHUB_REF_NAME" --generate-notes
         env:
           GH_TOKEN: ${{ github.token }}

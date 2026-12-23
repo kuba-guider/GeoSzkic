@@ -40,7 +40,8 @@ public:
     QString attachDxf(const QString &path, bool ownLayers);
     QString detachDxf(int part);
     QString replaceDrawing(const QString &path);
-    static bool isProject(const QString &path) { return path.endsWith(QStringLiteral(".geotools"), Qt::CaseInsensitive); }
+    // .geotools: projects from before the program was renamed
+    static bool isProject(const QString &path) { return path.endsWith(QStringLiteral(".geoszkic"), Qt::CaseInsensitive) || path.endsWith(QStringLiteral(".geotools"), Qt::CaseInsensitive); }
     // Saves one layer to its own DXF. note: what could not be included.
     QString exportLayer(const QString &layer, const QString &path, QString *note = nullptr) { return exportLayers({layer}, path, note); }
     QString exportLayers(const QStringList &layers, const QString &path, QString *note = nullptr);

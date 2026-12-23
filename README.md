@@ -1,8 +1,10 @@
-# geoTools
+# GeoSzkic
+
+<img src="packaging/icon/icon.png" width="96" alt="GeoSzkic">
 
 **English** | [Polski](README.pl.md)
 
-A native desktop tool for surveyors working with DXF drawings. It previews a drawing, splits polygons into lines, manages survey points and places their numbers on a sketch without touching the linework, then prints to scale. It is meant for small jobs that do not justify opening a full GIS.
+A native desktop tool for surveyors working with DXF drawings. It previews a drawing, splits polygons into lines, manages survey points and places their numbers on a sketch without touching the linework, then prints to scale. It is meant for small jobs that do not justify opening a full GIS. It was called geoTools up to version 0.2.0.
 
 | | |
 |---|---|
@@ -24,7 +26,7 @@ A native desktop tool for surveyors working with DXF drawings. It previews a dra
 - **Length of the selected line** from beginning to end, also when it is built from several pieces on one layer, or along the line through the clicked points A, B, C…; in metres from the file coordinates
 - **Texts**: add your own, move and turn them; texts of the drawing can be moved, turned, resized, changed or removed too, and shown larger or smaller
 - **Sheets** placed on the drawing by hand, any number of them printed together; a place for a title block can be left empty at the bottom
-- **Projects** (`.geotools`): points, numbers, texts, sheets and the view are saved without touching the DXF; the drawing can be replaced with a newer one and the program points out what no longer fits
+- **Projects** (`.geoszkic`): points, numbers, texts, sheets and the view are saved without touching the DXF; the drawing can be replaced with a newer one and the program points out what no longer fits
 - **Several drawings**: another DXF can be attached, also from another coordinate system, and saved together
 - **Print and PDF** from A4 to A0 at any scale, with an optional frame, title block and coordinate list
 - **Coordinate systems**: PL-2000 zones 5–8 and PL-1992, detected automatically
@@ -34,7 +36,7 @@ A native desktop tool for surveyors working with DXF drawings. It previews a dra
 
 ### Windows
 
-Run `geoTools-Setup.exe`. It installs for the current user, without administrator rights, and adds geoTools to "Open with" for `.dxf` files. The installer is not signed, so Windows may show a warning: choose **More info → Run anyway**. Maintainers can take the latest build from the [Actions page](https://github.com/kuba-guider/GeoTools/actions/workflows/windows.yml), as the `geoTools-Setup` artifact.
+Run `GeoSzkic-Setup.exe`. It installs for the current user, without administrator rights, and adds GeoSzkic to "Open with" for `.dxf` files. The installer is not signed, so Windows may show a warning: choose **More info → Run anyway**. Maintainers can take the latest build from the [Actions page](https://github.com/kuba-guider/GeoTools/actions/workflows/windows.yml), as the `GeoSzkic-Setup` artifact.
 
 ### macOS
 
@@ -47,7 +49,7 @@ brew install qtbase proj cmake ninja
 ```
 
 ```bash
-open dist/geoTools.app
+open dist/GeoSzkic.app
 ```
 
 To try it, open `examples/przylacze_energetyczne.dxf` and import `examples/punkty_pomiar.txt`: a made-up power connection with 20 survey points in PL-2000 zone 6.
@@ -188,20 +190,20 @@ ctest --test-dir build --output-on-failure
 To look for memory errors, build with AddressSanitizer and UBSan:
 
 ```bash
-cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGEOTOOLS_SANITIZE=ON
+cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGEOSZKIC_SANITIZE=ON
 ```
 
 `roundtrip in.dxf out.dxf` converts every polygon, adds every vertex as a point and saves the result, which is handy for checking the output with another DXF library.
 
 ### Packaging for Windows
 
-`packaging/build-windows.ps1` builds the program with MSVC, runs the tests and creates `dist\geoTools-Setup.exe` with Inno Setup. It needs Visual Studio 2022 with C++, Qt 6 for MSVC in `PATH`, vcpkg and Inno Setup 6. PROJ comes from vcpkg without network and TIFF support.
+`packaging/build-windows.ps1` builds the program with MSVC, runs the tests and creates `dist\GeoSzkic-Setup.exe` with Inno Setup. It needs Visual Studio 2022 with C++, Qt 6 for MSVC in `PATH`, vcpkg and Inno Setup 6. PROJ comes from vcpkg without network and TIFF support.
 
 The GitHub workflow `.github/workflows/windows.yml` runs the same script for `main`, `windows-build` and pull requests. It then installs the program silently, opens the sample drawing, checks that no library is loaded from outside the installation folder, and uninstalls it. Pushing a tag such as `v0.1.0` also publishes the installer on the Releases page.
 
 ### Packaging for macOS
 
-`packaging/build-mac.sh [output.app]` builds a release, bundles Qt and PROJ with `macdeployqt`, rewrites the remaining Homebrew library paths and applies an ad-hoc signature. The default output is `dist/geoTools.app`.
+`packaging/build-mac.sh [output.app]` builds a release, bundles Qt and PROJ with `macdeployqt`, rewrites the remaining Homebrew library paths and applies an ad-hoc signature. The default output is `dist/GeoSzkic.app`.
 
 The app needs an Apple Silicon Mac and at least the macOS version the Homebrew libraries were built for (currently 26). Supporting older systems means building against the official Qt packages. Without an Apple Developer signature, macOS warns when the app is opened on another Mac.
 
@@ -216,7 +218,7 @@ Code comments are in English; interface texts are in Polish.
 
 ### Recovery files
 
-Unsaved work is written one second after each document change to `~/Library/Application Support/geoTools/geoTools/kopia-<pid>.json` (on Windows `%APPDATA%\geoTools\geoTools`) and removed on a normal exit. A lock file keeps running copies of the program apart.
+Unsaved work is written one second after each document change to `~/Library/Application Support/GeoSzkic/GeoSzkic/kopia-<pid>.json` (on Windows `%APPDATA%\GeoSzkic\GeoSzkic`) and removed on a normal exit. A lock file keeps running copies of the program apart.
 
 ## Limitations
 

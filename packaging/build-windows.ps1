@@ -1,4 +1,4 @@
-# Builds dist\geoTools (portable folder) and dist\geoTools-Setup.exe on Windows.
+# Builds dist\GeoSzkic (portable folder) and dist\GeoSzkic-Setup.exe on Windows.
 # Needs Visual Studio 2022 (C++), Qt 6 for MSVC with its bin folder in PATH, vcpkg and Inno Setup 6.
 param([string]$Vcpkg = $env:VCPKG_INSTALLATION_ROOT, [switch]$SkipTests)
 $ErrorActionPreference = 'Stop'
@@ -30,13 +30,13 @@ if (-not $SkipTests) {
     }
 }
 
-$app = 'dist\geoTools'
+$app = 'dist\GeoSzkic'
 if (Test-Path $app) { Remove-Item $app -Recurse -Force }
 New-Item $app -ItemType Directory -Force | Out-Null
-Copy-Item build\Release\geoTools.exe, build\Release\*.dll $app
+Copy-Item build\Release\GeoSzkic.exe, build\Release\*.dll $app
 Copy-Item examples $app -Recurse
 Copy-Item packaging\THIRD_PARTY.txt $app
-Run windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime "$app\geoTools.exe"
+Run windeployqt --release --no-translations --no-system-d3d-compiler --no-opengl-sw --no-compiler-runtime "$app\GeoSzkic.exe"
 
 # Visual C++ runtime next to the program, so nothing else has to be installed
 $vs = & "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -property installationPath
@@ -44,8 +44,8 @@ $crt = Get-ChildItem "$vs\VC\Redist\MSVC\*\x64\Microsoft.VC*.CRT" -Directory | S
 if (-not $crt) { throw 'Visual C++ runtime not found' }
 Copy-Item "$($crt.FullName)\*.dll" $app
 
-$version = (Select-String -Path CMakeLists.txt -Pattern 'project\(geoTools VERSION ([\d.]+)').Matches[0].Groups[1].Value
+$version = (Select-String -Path CMakeLists.txt -Pattern 'project\(GeoSzkic VERSION ([\d.]+)').Matches[0].Groups[1].Value
 $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 if (-not (Test-Path $iscc)) { throw 'Inno Setup 6 not found' }
 Run $iscc "/DAppVersion=$version" packaging\installer.iss
-Write-Host 'Done: dist\geoTools-Setup.exe'
+Write-Host 'Done: dist\GeoSzkic-Setup.exe'
