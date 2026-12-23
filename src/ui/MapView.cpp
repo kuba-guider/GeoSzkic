@@ -643,6 +643,8 @@ void MapView::contextMenuEvent(QContextMenuEvent *e)
         chooseText(t);
         add(QStringLiteral("Zmień tekst…"), [this, t] { emit textEdit(t); });
         add(QStringLiteral("Obróć o 90°"), [this, t] { emit textTurned(t, 90); });
+        add(QStringLiteral("Większy (+)"), [this, t] { emit textSized(t, 1.1); });
+        add(QStringLiteral("Mniejszy (−)"), [this, t] { emit textSized(t, 1 / 1.1); });
         m.addSeparator();
         add(QStringLiteral("Usuń tekst"), [this, t] { emit textRemoved(t); });
     } else if (mode_ == Sheets && print_) {
@@ -770,6 +772,10 @@ void MapView::keyPressEvent(QKeyEvent *e)
         emit textRemoved(text_);
     else if (mode_ == Texts && text_.valid() && (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter))
         emit textEdit(text_);
+    else if (mode_ == Texts && text_.valid() && (e->key() == Qt::Key_Plus || e->key() == Qt::Key_Equal))
+        emit textSized(text_, 1.1);
+    else if (mode_ == Texts && text_.valid() && e->key() == Qt::Key_Minus)
+        emit textSized(text_, 1 / 1.1);
     else if (mode_ == Sheets && del)
         removeSheet();
     else if (mode_ == Sheets && e->key() == Qt::Key_R)

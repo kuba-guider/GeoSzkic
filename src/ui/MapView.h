@@ -66,6 +66,7 @@ signals:
     void textMoved(MapView::TextRef t, QPointF by);  // file axes
     void textTurned(MapView::TextRef t, double by);  // degrees, counterclockwise as seen
     void textRemoved(MapView::TextRef t);
+    void textSized(MapView::TextRef t, double factor);
     void sheetsChanged();
     void missed(); // click in points mode away from any vertex
     void cursorAt(QPointF world, bool valid);

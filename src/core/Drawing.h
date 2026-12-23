@@ -55,6 +55,7 @@ struct TextEdit {
     QPointF by;              // moved by this much
     double angle = 0;        // turned by this much [degrees, counterclockwise]
     bool gone = false;
+    double scale = 1;        // of the height
 };
 
 // A text added by the user.

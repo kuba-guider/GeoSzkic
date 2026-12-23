@@ -1118,6 +1118,13 @@ private slots:
             QCOMPARE(same("obrócony"), QString());
             w.changeText(ref, QStringLiteral("%1 żółw {a}\\b").arg(QLatin1String(t)), 12.5, 0);
             QCOMPARE(same("zmieniony"), QString());
+            const double before = map(w)->shapeOf(ref).height;
+            w.sizeText(ref, 1.1);
+            QVERIFY(std::abs(map(w)->shapeOf(ref).height - before * 1.1) < 1e-9);
+            QCOMPARE(same("większy"), QString());
+            w.changeText(ref, map(w)->shapeOf(ref).text, 12.5, 7);
+            QVERIFY(std::abs(map(w)->shapeOf(ref).height - 7 * s.sketchScale() / 1000.0) < 1e-9);
+            QCOMPARE(same("o podanej wysokości"), QString());
             QVERIFY(std::abs(std::atan2(map(w)->shapeOf(ref).dir.y(), map(w)->shapeOf(ref).dir.x()) * 180 / M_PI - 12.5) < 1e-6);
         }
         if (!qEnvironmentVariable("SHOTS").isEmpty()) {
@@ -1125,6 +1132,18 @@ private slots:
             QFile::remove(copy);
             QFile::copy(dir_.filePath("texts.dxf"), copy);
         }
+        // both ways of changing the size work together, only the change of a single text is saved
+        const auto other = find("inny");
+        const double own = map(w)->shapeOf(other).height;
+        for (QDoubleSpinBox *b : w.findChildren<QDoubleSpinBox *>())
+            if (b->suffix() == QStringLiteral(" %"))
+                b->setValue(200);
+        QVERIFY(std::abs(map(w)->shapeOf(other).height - own * 2) < 1e-9);
+        w.sizeText(other, 1.5);
+        QVERIFY(std::abs(map(w)->shapeOf(other).height - own * 3) < 1e-9);
+        s.setTextScale(1);
+        QVERIFY(std::abs(map(w)->shapeOf(other).height - own * 1.5) < 1e-9);
+        QCOMPARE(same("wielkość z obu miejsc"), QString());
         w.removeText(find("prawy"));
         QVERIFY(!find("prawy").valid() || s.drawing().isRemoved(s.drawing().prims[find("prawy").prim]));
         QCOMPARE(same("usunięty"), QString());
@@ -1145,7 +1164,7 @@ private slots:
         QVERIFY(std::abs(s.drawing().prims[find("lewy").prim].height - h * 1.5) < 1e-9);
         while (s.canUndo())
             s.undo();
-        QVERIFY(std::abs(s.drawing().prims[find("lewy").prim].height - h * 1.5) < 1e-9);
+        QVERIFY(std::abs(s.drawing().prims[find("lewy").prim].height - 2 * 1.5) < 1e-9); // 2 m in the file
         s.setTextScale(1);
         const QString back = dir_.filePath("back.dxf");
         QCOMPARE(w.saveDxf(back), QString());
@@ -1153,6 +1172,30 @@ private slots:
         QVERIFY(b.open(QIODevice::ReadOnly));
         QCOMPARE(b.readAll(), original); // byte for byte
         s.markSaved();
+    }
+
+    void formattedHeight()
+    {
+        // a height written inside a formatted text grows with it
+        QFile f(data("texts_r2010.dxf"));
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        QByteArray dxf = f.readAll();
+        dxf.replace("pierwszy\\Pdrugi", "{\\H2.5;pierwszy}\\P\\H1.5x;drugi");
+        QFile o(dir_.filePath("height.dxf"));
+        QVERIFY(o.open(QIODevice::WriteOnly));
+        o.write(dxf);
+        o.close();
+        MainWindow w;
+        QCOMPARE(w.openFile(o.fileName()), QString());
+        for (int i = 0; i < w.session.drawing().prims.size(); ++i)
+            if (w.session.drawing().prims[i].text.startsWith(QStringLiteral("pierwszy")))
+                w.sizeText({-1, i}, 2);
+        const QString out = dir_.filePath("height_out.dxf");
+        QCOMPARE(w.saveDxf(out), QString());
+        QFile r(out);
+        QVERIFY(r.open(QIODevice::ReadOnly));
+        QVERIFY(r.readAll().contains("{\\H5.0;pierwszy}\\P\\H1.5x;drugi"));
+        w.session.markSaved();
     }
 
     static MapView *map(MainWindow &w) { return w.findChild<MapView *>(); }

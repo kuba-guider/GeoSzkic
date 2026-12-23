@@ -343,6 +343,7 @@ void Session::syncTexts()
         const double a = it->angle * M_PI / 180, c = std::cos(a), s = std::sin(a);
         p.dir = {p.dir.x() * c - p.dir.y() * s, p.dir.x() * s + p.dir.y() * c};
         p.gone = it->gone;
+        p.height *= it->scale;
         p.box = QRectF(p.pts[0], QSizeF(0, 0));
     }
 }
@@ -469,7 +470,7 @@ QJsonObject Session::toJson() const
     for (const Note &n : state_.notes)
         notes.push_back(QJsonArray{n.text, n.at.x(), n.at.y(), n.angle, n.mm, n.layer, double(n.color)});
     for (auto it = state_.edits.cbegin(); it != state_.edits.cend(); ++it)
-        edits.push_back(QJsonArray{it.key(), it->text.isNull() ? QJsonValue() : QJsonValue(it->text), it->by.x(), it->by.y(), it->angle, it->gone});
+        edits.push_back(QJsonArray{it.key(), it->text.isNull() ? QJsonValue() : QJsonValue(it->text), it->by.x(), it->by.y(), it->angle, it->gone, it->scale});
     return {{"notes", notes}, {"edits", edits}, {"textScale", textScale_}, {"path", path_}, {"crs", int(crs_)}, {"out", int(outCrs_)}, {"swap", swapped_}, {"scale", scale_}, {"labelMm", labelMm_}, {"removed", QJsonArray::fromStringList(QStringList(state_.removed.cbegin(), state_.removed.cend()))}, {"points", pts}, {"added", added}};
 }
 
@@ -499,7 +500,7 @@ void Session::restore(const QJsonObject &o)
     }
     for (const QJsonValue v : o["edits"].toArray()) {
         const QJsonArray a = v.toArray();
-        s.edits.insert(a[0].toInt(), {a[1].isString() ? a[1].toString(QStringLiteral("")) : QString(), {a[2].toDouble(), a[3].toDouble()}, a[4].toDouble(), a[5].toBool()});
+        s.edits.insert(a[0].toInt(), {a[1].isString() ? a[1].toString(QStringLiteral("")) : QString(), {a[2].toDouble(), a[3].toDouble()}, a[4].toDouble(), a[5].toBool(), a[6].toDouble(1)});
     }
     crs_ = Crs(o["crs"].toInt());
     outCrs_ = Crs(o["out"].toInt());

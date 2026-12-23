@@ -1,5 +1,6 @@
 #include "DxfWriter.h"
 #include "DxfReader.h"
+#include <QRegularExpression>
 #include <QSet>
 #include <algorithm>
 #include <cmath>
@@ -260,6 +261,25 @@ void editTexts(const Drawing &d, const QVector<DxfToken> &t, const QMap<int, Tex
                 s.replace(u'\n', u' ');
             }
             put(at[1], out.text(s));
+        }
+        if (e.scale != 1 && at.contains(40)) {
+            put(at[40], real(num(40) * e.scale));
+            // Formatted texts can carry heights of their own, e.g. \\H2.5;
+            static const QRegularExpression own(QStringLiteral("\\\\H([0-9.]+);"));
+            for (qsizetype i = b + 1; mtext && e.text.isNull() && i < end; ++i) {
+                if (t[i].code != 1 && t[i].code != 3)
+                    continue;
+                const QString was = QString::fromLatin1(tokenValue(d.raw, t[i]));
+                QString now;
+                qsizetype from = 0;
+                for (auto m = own.globalMatch(was); m.hasNext();) {
+                    const auto h = m.next();
+                    now += was.mid(from, h.capturedStart(1) - from) + QString::fromLatin1(real(h.captured(1).toDouble() * e.scale));
+                    from = h.capturedEnd(1);
+                }
+                if (from)
+                    put(i, (now + was.mid(from)).toLatin1());
+            }
         }
         // The file stores a mirrored system when the text faces down
         const double side = !mtext && num(230, 1) < 0 ? -1 : 1, turn = e.angle * side;

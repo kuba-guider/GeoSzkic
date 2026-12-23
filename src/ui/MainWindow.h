@@ -43,7 +43,8 @@ public:
     void search(const QString &words, int step = 0);
     // Texts: new ones of the user and changes to those of the drawing
     void addNote(const Note &n);
-    void changeText(MapView::TextRef t, const QString &text, double angle, double mm);
+    void changeText(MapView::TextRef t, const QString &text, double angle, double mm); // mm: height on paper, 0 = as it was
+    void sizeText(MapView::TextRef t, double factor);
     void moveText(MapView::TextRef t, QPointF by);
     void turnText(MapView::TextRef t, double by);
     void removeText(MapView::TextRef t);
@@ -128,7 +129,7 @@ private:
     void showSheets(); // brings the sheet bar up to date
     void setTool(MapView::Mode m, const QString &hint = {});
     void openPrint();
-    bool askText(QString &text, double &angle, double *mm, const QString &title);
+    bool askText(QString &text, double &angle, double &mm, const QString &title);
     void askNote(QPointF at);
     void askChange(MapView::TextRef t);
     void closeSearch();

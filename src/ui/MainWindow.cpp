@@ -140,6 +140,7 @@ MainWindow::MainWindow()
     connect(map_, &MapView::textMoved, this, &MainWindow::moveText);
     connect(map_, &MapView::textTurned, this, &MainWindow::turnText);
     connect(map_, &MapView::textRemoved, this, &MainWindow::removeText);
+    connect(map_, &MapView::textSized, this, &MainWindow::sizeText);
     connect(map_, &MapView::sheetsChanged, this, &MainWindow::showSheets);
     connect(map_, &MapView::missed, this, [this] { say(QStringLiteral("Kliknij bliżej załamania linii. Niebieski kwadrat pokazuje, co zostanie wybrane.")); });
     connect(map_, &MapView::cursorAt, this, [this](QPointF w, bool ok) {
@@ -239,7 +240,7 @@ void MainWindow::buildToolbar()
                         QKeySequence(Qt::Key_D), [this] { setTool(MapView::Measure, QStringLiteral("Kliknij linię w punkcie A.")); });
     auto *texts = add("texts", QStringLiteral("Teksty"),
                       QStringLiteral("Kliknij wolne miejsce, aby wstawić tekst. Istniejący tekst, także z rysunku, możesz przeciągnąć, obrócić, a po dwukliku zmienić."), QKeySequence(Qt::Key_T),
-                      [this] { setTool(MapView::Texts, QStringLiteral("Kliknij wolne miejsce, aby wstawić tekst. Tekst z rysunku przeciągnij, obróć za kółko albo zmień dwuklikiem.")); });
+                      [this] { setTool(MapView::Texts, QStringLiteral("Kliknij wolne miejsce, aby wstawić tekst. Tekst z rysunku przeciągnij, obróć za kółko, zmień dwuklikiem, a wielkość klawiszami + i −.")); });
     auto *sheets = add("sheets", QStringLiteral("Arkusze do wydruku"),
                        QStringLiteral("Ustaw na rysunku jeden lub kilka arkuszy i wydrukuj je razem"), QKeySequence(Qt::Key_A),
                        [this] { setTool(MapView::Sheets, QStringLiteral("Kliknij, aby postawić arkusz. Przeciągnij go, aby przesunąć. R obraca, Delete usuwa.")); });
@@ -497,8 +498,8 @@ void MainWindow::openPrint()
 
 // ---- Texts ----
 
-// mm: capital height of a note; texts of the drawing keep theirs
-bool MainWindow::askText(QString &text, double &angle, double *mm, const QString &title)
+// mm: capital height on paper at the sketch scale
+bool MainWindow::askText(QString &text, double &angle, double &mm, const QString &title)
 {
     QDialog d(this);
     d.setWindowTitle(title);
@@ -510,15 +511,13 @@ bool MainWindow::askText(QString &text, double &angle, double *mm, const QString
     l->addWidget(edit);
     auto *form = new QFormLayout;
     auto *height = new QDoubleSpinBox;
-    height->setRange(0.1, 50);
-    height->setDecimals(1);
+    height->setRange(0.01, 1000);
+    height->setDecimals(2);
     height->setSingleStep(0.5);
     height->setSuffix(QStringLiteral(" mm"));
-    height->setValue(mm ? *mm : 1);
-    if (mm)
-        form->addRow(QStringLiteral("Wysokość na wydruku"), height);
-    else
-        height->setParent(&d), height->hide();
+    height->setValue(mm);
+    height->setToolTip(QStringLiteral("Przy skali 1:%1").arg(session.sketchScale()));
+    form->addRow(QStringLiteral("Wysokość na wydruku"), height);
     auto *turn = new QDoubleSpinBox;
     turn->setRange(-360, 360);
     turn->setDecimals(1);
@@ -540,8 +539,8 @@ bool MainWindow::askText(QString &text, double &angle, double *mm, const QString
     while (text.endsWith(u'\n'))
         text.chop(1);
     angle = turn->value();
-    if (mm)
-        *mm = height->value();
+    if (std::abs(height->value() - std::round(mm * 100) / 100) > 1e-9) // untouched: keep the exact value
+        mm = height->value();
     return true;
 }
 
@@ -551,7 +550,7 @@ void MainWindow::askNote(QPointF at)
     n.at = at;
     n.mm = noteMm_;
     n.angle = noteAngle_;
-    if (!askText(n.text, n.angle, &n.mm, QStringLiteral("Nowy tekst")) || n.text.trimmed().isEmpty())
+    if (!askText(n.text, n.angle, n.mm, QStringLiteral("Nowy tekst")) || n.text.trimmed().isEmpty())
         return;
     noteMm_ = n.mm;
     noteAngle_ = n.angle;
@@ -563,9 +562,9 @@ void MainWindow::askChange(MapView::TextRef t)
     const TextShape s = map_->shapeOf(t);
     QString text = s.text;
     const double was = std::atan2(s.dir.y(), s.dir.x()) * 180 / M_PI;
-    double angle = std::round(was * 10) / 10, mm = t.note >= 0 ? session.state().notes[t.note].mm : 0;
+    double angle = std::round(was * 10) / 10, mm = s.height * 1000 / session.sketchScale();
     const double shown = angle;
-    if (!askText(text, angle, t.note >= 0 ? &mm : nullptr, QStringLiteral("Zmień tekst")))
+    if (!askText(text, angle, mm, QStringLiteral("Zmień tekst")))
         return;
     if (text.trimmed().isEmpty())
         return removeText(t);
@@ -590,7 +589,8 @@ void MainWindow::changeText(MapView::TextRef t, const QString &text, double angl
         Note &n = s.notes[t.note];
         n.text = text;
         n.angle = angle;
-        n.mm = mm;
+        if (mm > 0)
+            n.mm = mm;
     } else {
         TextEdit &e = s.edits[t.prim];
         if (text != was.text)
@@ -598,7 +598,19 @@ void MainWindow::changeText(MapView::TextRef t, const QString &text, double angl
         const double by = std::remainder(angle - std::atan2(was.dir.y(), was.dir.x()) * 180 / M_PI, 360);
         if (std::abs(by) > 1e-6)
             e.angle += session.swapped() ? -by : by;
+        if (const double now = was.height * 1000 / session.sketchScale(); mm > 0 && std::abs(mm / now - 1) > 1e-9)
+            e.scale *= mm / now;
     }
+    session.apply(std::move(s));
+}
+
+void MainWindow::sizeText(MapView::TextRef t, double factor)
+{
+    Session::State s = session.state();
+    if (t.note >= 0)
+        s.notes[t.note].mm *= factor;
+    else
+        s.edits[t.prim].scale *= factor;
     session.apply(std::move(s));
 }
 
