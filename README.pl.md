@@ -36,7 +36,7 @@ Natywny program dla geodetów do pracy z rysunkami DXF. Pokazuje rysunek, rozbij
 
 ### Windows
 
-Uruchom `GeoSzkic-Setup.exe`. Program instaluje się dla bieżącego użytkownika, bez uprawnień administratora, i pojawia się w „Otwórz za pomocą” dla plików `.dxf`. Instalator nie jest podpisany, więc Windows może pokazać ostrzeżenie: wybierz **Więcej informacji → Uruchom mimo to**. Najnowszą wersję opiekunowie projektu znajdą na [stronie Actions](https://github.com/kuba-guider/GeoTools/actions/workflows/windows.yml), jako artefakt `GeoSzkic-Setup`.
+Uruchom `GeoSzkic-Setup.exe`. Program instaluje się dla bieżącego użytkownika, bez uprawnień administratora, i pojawia się w „Otwórz za pomocą” dla plików `.dxf`. Instalator nie jest podpisany, więc Windows może pokazać ostrzeżenie: wybierz **Więcej informacji → Uruchom mimo to**. Najnowszą wersję opiekunowie projektu znajdą na [stronie Actions](https://github.com/kuba-guider/GeoSzkic/actions/workflows/windows.yml), jako artefakt `GeoSzkic-Setup`.
 
 ### macOS
 

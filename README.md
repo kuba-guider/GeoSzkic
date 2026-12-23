@@ -36,7 +36,7 @@ A native desktop tool for surveyors working with DXF drawings. It previews a dra
 
 ### Windows
 
-Run `GeoSzkic-Setup.exe`. It installs for the current user, without administrator rights, and adds GeoSzkic to "Open with" for `.dxf` files. The installer is not signed, so Windows may show a warning: choose **More info → Run anyway**. Maintainers can take the latest build from the [Actions page](https://github.com/kuba-guider/GeoTools/actions/workflows/windows.yml), as the `GeoSzkic-Setup` artifact.
+Run `GeoSzkic-Setup.exe`. It installs for the current user, without administrator rights, and adds GeoSzkic to "Open with" for `.dxf` files. The installer is not signed, so Windows may show a warning: choose **More info → Run anyway**. Maintainers can take the latest build from the [Actions page](https://github.com/kuba-guider/GeoSzkic/actions/workflows/windows.yml), as the `GeoSzkic-Setup` artifact.
 
 ### macOS
 
