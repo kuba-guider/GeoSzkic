@@ -1,5 +1,6 @@
 #pragma once
 #include "Drawing.h"
+#include <functional>
 
 // Point label placed on the sketch, in file axes
 struct ExportLabel {
@@ -17,6 +18,16 @@ struct ExportText {
     double height = 1, angle = 0;
 };
 
+// Another drawing to be added to the file. Its blocks are taken apart, its curves become
+// circles, arcs or polylines.
+struct ExportJoin {
+    const Drawing *drawing = nullptr;
+    QString suffix;              // added to the names of its layers; empty = same names share a layer
+    bool swapped = false;        // its CAD X axis points north
+    bool targetSwapped = false;  // so does the one of the target file
+    std::function<QPointF(QPointF)> convert; // of its display axes to those of the target
+};
+
 struct ExportOptions {
     QVector<AddedLayer> lines;
     QVector<SurveyPoint> points;
@@ -25,6 +36,7 @@ struct ExportOptions {
     QString pointLayer = QStringLiteral("PUNKTY"); // for points without a layer of their own
     QStringList removeLayers; // leave out everything on these layers
     QStringList onlyLayers;   // if set, keep only objects placed directly on these layers
+    ExportJoin join;
     double textHeight = 1.0;
     QRgb pointColor = qRgb(255, 0, 0); // new layers made for points
     QVector<ExportLabel> labels; // empty, or one per point

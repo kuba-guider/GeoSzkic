@@ -17,6 +17,7 @@ class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QMenu;
 class QPushButton;
 class QSpinBox;
 class QTableView;
@@ -31,6 +32,15 @@ public:
     QString openFile(const QString &path);
     QString makeLines(const QString &layer, const LinesOptions &o);
     QString saveDxf(const QString &path);
+    // The work of the user without the drawing itself; the file names the drawing.
+    // openProject: drawing = use this file instead, e.g. when it was moved
+    QString saveProject(const QString &path);
+    QString openProject(const QString &path, const QString &drawing = {});
+    QString drawingOf(const QString &project) const; // empty when it cannot be found
+    QString attachDxf(const QString &path, bool ownLayers);
+    QString detachDxf(int part);
+    QString replaceDrawing(const QString &path);
+    static bool isProject(const QString &path) { return path.endsWith(QStringLiteral(".geotools"), Qt::CaseInsensitive); }
     // Saves one layer to its own DXF. note: what could not be included.
     QString exportLayer(const QString &layer, const QString &path, QString *note = nullptr) { return exportLayers({layer}, path, note); }
     QString exportLayers(const QStringList &layers, const QString &path, QString *note = nullptr);
@@ -64,6 +74,7 @@ public:
     QString pointLayer() const;
     QString movePoints(const QVector<int> &rows, const QString &layer);
     PrintSettings printSettings;
+    bool quiet = false; // no message boxes, for tests
     void askImport(QString path = {});
 
     void openWithPrompt(const QString &path);
@@ -147,6 +158,17 @@ private:
     bool confirmDiscard();
     void askOpen();
     bool askSaveDxf();
+    bool askSaveProject(bool other = false);
+    void askAttach();
+    void askReplace();
+    void openProjectWithPrompt(const QString &path);
+    void tellLost(const Session::Lost &l);
+    void fillParts();
+    bool isSource(const QString &path) const;
+    QMenu *partsMenu_;
+    QAction *actReplace_;
+    QString lostText_;
+    QString project_; // file of the open project
     void askLines();
     void askExport();
     void copyPoints();

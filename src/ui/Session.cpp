@@ -2,24 +2,195 @@
 #include "DxfReader.h"
 #include "Labels.h"
 #include "Tools.h"
+#include "DxfWriter.h"
 #include <QCollator>
+#include <QCryptographicHash>
 #include <QJsonArray>
 #include <algorithm>
 #include <cmath>
 
-void Session::load(const QString &path)
+static QPointF middle(const Drawing &d)
 {
-    Drawing d = readDxfFile(path); // on error the current drawing is kept
-    if (d.prims.isEmpty())
-    {
+    QVector<double> xs, ys;
+    for (const Prim &p : d.prims) {
+        xs.push_back(p.pts[0].x());
+        ys.push_back(p.pts[0].y());
+    }
+    const auto median = [](QVector<double> &v) {
+        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
+        return v[v.size() / 2];
+    };
+    return {median(xs), median(ys)};
+}
+
+static Drawing readChecked(const QString &path)
+{
+    Drawing d = readDxfFile(path);
+    if (d.prims.isEmpty()) {
         QStringList l;
         for (auto it = d.skipped.cbegin(); it != d.skipped.cend(); ++it)
             l << it.key() + QStringLiteral(" (%1)").arg(it.value());
         throw DxfError(l.isEmpty() ? QStringLiteral("Rysunek w tym pliku jest pusty.")
                                    : QStringLiteral("Program nie potrafi jeszcze pokazać obiektów z tego pliku: ") + l.join(QStringLiteral(", ")) + u'.');
     }
+    return d;
+}
+
+// The main drawing with all parts written into it. base: its coordinate system, if known.
+Drawing Session::build(const QString &path, const QVector<Part> &parts, std::optional<CrsGuess> base, QString *note)
+{
+    Drawing d = readChecked(path);
+    if (parts.isEmpty())
+        return d;
+    const CrsGuess to = base.value_or(guessCrs(middle(d)));
+    for (int i = 0; i < parts.size(); ++i) {
+        const Drawing p = readChecked(parts[i].path);
+        const CrsGuess from = guessCrs(middle(p));
+        ExportOptions o;
+        o.join.drawing = &p;
+        if (parts[i].ownLayers)
+            o.join.suffix = QStringLiteral("_%1").arg(i + 2);
+        const bool known = from.crs != Crs::Local && to.crs != Crs::Local;
+        o.join.targetSwapped = to.swapped;
+        o.join.swapped = known ? from.swapped : to.swapped; // local systems are taken as they are
+        QStringList said;
+        if (known && from.crs != to.crs) {
+            o.join.convert = [&](QPointF w) { return convertCrs(w, from.crs, to.crs).value_or(w); };
+            said << QStringLiteral("Przeliczono z układu %1.").arg(crsName(from.crs));
+        }
+        const auto world = [](QPointF q, bool swapped) { return swapped ? QPointF(q.y(), q.x()) : q; };
+        QPointF at = world(middle(p), o.join.swapped);
+        if (o.join.convert)
+            at = o.join.convert(at);
+        const QPointF far = at - world(middle(d), to.swapped);
+        if (const double km = std::hypot(far.x(), far.y()) / 1000; km > 5)
+            said << QStringLiteral("Uwaga: leży %1 km od głównego rysunku.").arg(km, 0, 'f', 0);
+        if (!p.skipped.isEmpty()) {
+            QStringList l;
+            for (auto it = p.skipped.cbegin(); it != p.skipped.cend(); ++it)
+                l << it.key() + QStringLiteral(" (%1)").arg(it.value());
+            said << QStringLiteral("Pominięto: ") + l.join(QStringLiteral(", ")) + u'.';
+        }
+        if (note) // of the last one
+            *note = said.join(u' ');
+        const QMap<QString, int> skipped = d.skipped;
+        d = readDxf(appendToDxf(d, o));
+        d.skipped = skipped;
+    }
+    return d;
+}
+
+QVector<Session::Anchor> Session::anchors() const
+{
+    QVector<Anchor> r;
+    for (auto it = state_.edits.cbegin(); it != state_.edits.cend(); ++it)
+        if (const auto o = originals_.constFind(it.key()); o != originals_.cend())
+            r.push_back({*it, o->text, o->pts[0]});
+    return r;
+}
+
+// The same words, the nearest ones if they are there more than once
+QMap<int, TextEdit> Session::matchTexts(const Drawing &d, const QVector<Anchor> &a, QStringList *lost)
+{
+    QMap<int, TextEdit> r;
+    for (const Anchor &k : a) {
+        int best = -1, same = 0;
+        double dist = 0;
+        for (int i = 0; i < d.prims.size(); ++i) {
+            const Prim &p = d.prims[i];
+            if (p.src < 0 || p.text != k.text || r.contains(i))
+                continue;
+            ++same;
+            const QPointF v = p.pts[0] - k.at;
+            if (const double q = std::hypot(v.x(), v.y()); best < 0 || q < dist) {
+                best = i;
+                dist = q;
+            }
+        }
+        if (best >= 0 && (dist < 1 || (same == 1 && dist < 50)))
+            r.insert(best, k.edit);
+        else if (lost)
+            *lost << k.text;
+    }
+    return r;
+}
+
+// Shows another version of the drawing and keeps everything the user has done
+Session::Lost Session::setDrawing(Drawing d, const QString &path, const QVector<Part> &parts)
+{
+    Lost lost;
+    const QVector<QVector<int>> before = layersAtPoints(drawing_, state_.added, state_.points);
+    QSet<QString> hidden;
+    for (const Layer &l : std::as_const(drawing_.layers))
+        if (!l.visible)
+            hidden.insert(l.name.toUpper());
+    const QVector<Anchor> texts = anchors();
+    QSet<QString> old;
+    for (const Layer &l : std::as_const(drawing_.layers))
+        old.insert(l.name.toUpper());
+    for (Layer &l : d.layers)
+        if (const QString key = l.name.toUpper(); old.contains(key))
+            l.visible = !hidden.contains(key);
+    for (Prim &p : d.prims)
+        if (p.type == Prim::Text)
+            p.height *= textScale_;
     drawing_ = std::move(d);
     path_ = path;
+    parts_ = parts;
+    originals_.clear();
+    state_.edits = matchTexts(drawing_, texts, &lost.texts);
+    undo_.clear(); // earlier steps describe the other version
+    redo_.clear();
+    selected_.clear();
+    before_.reset();
+    touching_.reset();
+    syncRemoved();
+    const QVector<QVector<int>> after = layersAtPoints(drawing_, state_.added, state_.points);
+    for (int i = 0; i < after.size(); ++i)
+        if (after[i].isEmpty() && !before[i].isEmpty())
+            lost.points << i;
+    modified_ = true;
+    ++version_;
+    emit changed();
+    emit viewChanged();
+    return lost;
+}
+
+void Session::attach(const Part &p, QString *note)
+{
+    QVector<Part> parts = parts_;
+    parts.push_back(p);
+    setDrawing(build(path_, parts, CrsGuess{crs_, swapped_}, note), path_, parts);
+}
+
+void Session::detach(int part)
+{
+    QVector<Part> parts = parts_;
+    parts.removeAt(part);
+    setDrawing(build(path_, parts, CrsGuess{crs_, swapped_}), path_, parts);
+}
+
+Session::Lost Session::replace(const QString &path)
+{
+    const CrsGuess now = guessCrs(middle(readChecked(path)));
+    if (now.crs != Crs::Local && crs_ != Crs::Local && (now.crs != crs_ || now.swapped != swapped_))
+        throw DxfError(QStringLiteral("Nowy rysunek jest w innym układzie (%1) niż obecny (%2).").arg(crsName(now.crs), crsName(crs_)));
+    return setDrawing(build(path, parts_, CrsGuess{crs_, swapped_}), path, parts_);
+}
+
+QString Session::fingerprint() const { return QString::fromLatin1(QCryptographicHash::hash(drawing_.raw, QCryptographicHash::Sha1).toHex()); }
+
+void Session::touch()
+{
+    modified_ = true;
+    emit changed();
+}
+
+void Session::load(const QString &path)
+{
+    drawing_ = readChecked(path); // on error the current drawing is kept
+    path_ = path;
+    parts_.clear();
     state_ = {};
     undo_.clear();
     redo_.clear();
@@ -32,16 +203,7 @@ void Session::load(const QString &path)
     before_.reset();
     modified_ = false;
     // Guess the coordinate system from the median position of all objects
-    QVector<double> xs, ys;
-    for (const Prim &p : drawing_.prims) {
-        xs.push_back(p.pts[0].x());
-        ys.push_back(p.pts[0].y());
-    }
-    const auto median = [](QVector<double> &v) {
-        std::nth_element(v.begin(), v.begin() + v.size() / 2, v.end());
-        return v[v.size() / 2];
-    };
-    const QPointF mid(median(xs), median(ys));
+    const QPointF mid = middle(drawing_);
     const CrsGuess g = guessCrs(mid);
     crs_ = g.crs;
     swapped_ = g.swapped;
@@ -470,13 +632,39 @@ QJsonObject Session::toJson() const
     for (const Note &n : state_.notes)
         notes.push_back(QJsonArray{n.text, n.at.x(), n.at.y(), n.angle, n.mm, n.layer, double(n.color)});
     for (auto it = state_.edits.cbegin(); it != state_.edits.cend(); ++it)
-        edits.push_back(QJsonArray{it.key(), it->text.isNull() ? QJsonValue() : QJsonValue(it->text), it->by.x(), it->by.y(), it->angle, it->gone, it->scale});
-    return {{"notes", notes}, {"edits", edits}, {"textScale", textScale_}, {"path", path_}, {"crs", int(crs_)}, {"out", int(outCrs_)}, {"swap", swapped_}, {"scale", scale_}, {"labelMm", labelMm_}, {"removed", QJsonArray::fromStringList(QStringList(state_.removed.cbegin(), state_.removed.cend()))}, {"points", pts}, {"added", added}};
+    {
+        const auto o = originals_.constFind(it.key());
+        if (o != originals_.cend())
+            edits.push_back(QJsonArray{o->text, o->pts[0].x(), o->pts[0].y(), it->text.isNull() ? QJsonValue() : QJsonValue(it->text), it->by.x(), it->by.y(), it->angle, it->gone, it->scale});
+    }
+    QJsonArray parts, hidden;
+    for (const Part &p : parts_)
+        parts.push_back(QJsonObject{{"path", p.path}, {"ownLayers", p.ownLayers}});
+    for (const LayerInfo &l : layerList())
+        if (!layerVisible(l.name))
+            hidden.push_back(l.name.toUpper());
+    QJsonArray loose; // points that lie on nothing, to tell them from those a new drawing leaves behind
+    if (!touching_)
+        touching_ = layersAtPoints(drawing_, state_.added, state_.points);
+    for (int i = 0; i < touching_->size(); ++i)
+        if ((*touching_)[i].isEmpty())
+            loose.push_back(i);
+    return {{"loose", loose}, {"notes", notes}, {"edits", edits}, {"textScale", textScale_}, {"parts", parts}, {"hidden", hidden}, {"content", fingerprint()}, {"path", path_}, {"crs", int(crs_)}, {"out", int(outCrs_)}, {"swap", swapped_}, {"scale", scale_}, {"labelMm", labelMm_}, {"removed", QJsonArray::fromStringList(QStringList(state_.removed.cbegin(), state_.removed.cend()))}, {"points", pts}, {"added", added}};
 }
 
-void Session::restore(const QJsonObject &o)
+Session::Lost Session::restore(const QJsonObject &o, const QString &drawing)
 {
-    load(o["path"].toString());
+    const QString path = drawing.isEmpty() ? o["path"].toString() : drawing;
+    const CrsGuess base{Crs(o["crs"].toInt()), o["swap"].toBool()};
+    QVector<Part> parts;
+    for (const QJsonValue v : o["parts"].toArray())
+        parts.push_back({v["path"].toString(), v["ownLayers"].toBool()});
+    Drawing joined = build(path, parts, base); // before anything is changed
+    load(path);
+    drawing_ = std::move(joined);
+    parts_ = parts;
+    Lost lost;
+    QVector<Anchor> texts;
     State s;
     for (const QJsonValue v : o["removed"].toArray())
         s.removed.insert(v.toString());
@@ -500,13 +688,37 @@ void Session::restore(const QJsonObject &o)
     }
     for (const QJsonValue v : o["edits"].toArray()) {
         const QJsonArray a = v.toArray();
-        s.edits.insert(a[0].toInt(), {a[1].isString() ? a[1].toString(QStringLiteral("")) : QString(), {a[2].toDouble(), a[3].toDouble()}, a[4].toDouble(), a[5].toBool(), a[6].toDouble(1)});
+        texts.push_back({{a[3].isString() ? a[3].toString(QStringLiteral("")) : QString(), {a[4].toDouble(), a[5].toDouble()}, a[6].toDouble(), a[7].toBool(), a[8].toDouble(1)}, a[0].toString(), {a[1].toDouble(), a[2].toDouble()}});
     }
+    s.edits = matchTexts(drawing_, texts, &lost.texts);
     crs_ = Crs(o["crs"].toInt());
     outCrs_ = Crs(o["out"].toInt());
     swapped_ = o["swap"].toBool();
     scale_ = std::max(1, o["scale"].toInt(scale_));
     labelMm_ = o["labelMm"].toDouble(labelMm_);
     apply(std::move(s));
+    undo_.clear();
+    for (const QJsonValue v : o["hidden"].toArray()) {
+        if (const QString n = v.toString(); ownsLayer(n))
+            drawing_.layers[drawing_.findLayer(n)].visible = false;
+        else
+            hidden_.insert(n);
+    }
+    for (Layer &l : drawing_.layers) // shown by the user although the file has it switched off
+        if (o.contains("hidden") && !o["hidden"].toArray().contains(l.name.toUpper()))
+            l.visible = true;
     setTextScale(o["textScale"].toDouble(1));
+    if (o.contains("content") && o["content"].toString() != fingerprint()) { // another version of the drawing
+        const QVector<QVector<int>> at = layersAtPoints(drawing_, state_.added, state_.points);
+        const QSet<int> loose = [&] {
+            QSet<int> r;
+            for (const QJsonValue v : o["loose"].toArray())
+                r.insert(v.toInt());
+            return r;
+        }();
+        for (int i = 0; i < at.size(); ++i)
+            if (at[i].isEmpty() && !loose.contains(i))
+                lost.points << i;
+    }
+    return lost;
 }

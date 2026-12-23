@@ -555,6 +555,21 @@ private slots:
             const PrintResult r = printSession(pr, w.session, w.points, w.printSettings);
             qInfo("%s: no room %d, %lld ms", qPrintable(pair), r.crowded, timer.elapsed());
         }
+        if (const QString part = qEnvironmentVariable("PART"); !part.isEmpty()) {
+            w.quiet = true;
+            QElapsedTimer t1;
+            t1.start();
+            const auto n = w.session.drawing().prims.size();
+            const QString e = w.attachDxf(part, false);
+            qInfo("part: %s, %lld + %lld objects, %lld ms, %s", qPrintable(e), (long long)n, (long long)(w.session.drawing().prims.size() - n), t1.restart(), qPrintable(w.statusBar()->currentMessage()));
+            const QString p = dir_.filePath("big.geotools");
+            QCOMPARE(w.saveProject(p), QString());
+            const QJsonObject was = w.session.toJson();
+            QCOMPARE(w.openProject(p), QString());
+            qInfo("project: %lld bytes, same: %d, %lld ms", QFileInfo(p).size(), w.session.toJson() == was, t1.elapsed());
+            const QString out = qEnvironmentVariable("SHOTS", dir_.path()) + QStringLiteral("/real_joined.dxf");
+            QCOMPARE(w.saveDxf(out), QString());
+        }
         // how many points go away with every layer
         for (const Session::LayerInfo &l : w.session.layerList()) {
             w.session.setLayerVisible(l.name, false);
@@ -638,7 +653,7 @@ private slots:
                 QVERIFY(std::abs(c.lightness() - w.palette().color(QPalette::WindowText).lightness()) < 10);
                 QVERIFY(a->toolTip().startsWith(QStringLiteral("<b>") + a->text().toHtmlEscaped()));
             }
-            QCOMPARE(n, 13);
+            QCOMPARE(n, 15);
         };
         for (const bool dark : {false, true}) {
             QPalette p = w.palette();
@@ -1442,6 +1457,284 @@ private slots:
         // another drawing starts without sheets
         QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
         QVERIFY(w.printSettings.sheets.isEmpty());
+    }
+
+    // What is visible of every object, for comparing drawings
+    static QStringList looks(const Drawing &d, qsizetype from = 0, const std::function<QPointF(QPointF)> &map = {})
+    {
+        QStringList r;
+        const auto at = [&](QPointF p) {
+            p = map ? map(p) : p;
+            return QStringLiteral("%1,%2").arg(p.x(), 0, 'f', 2).arg(p.y(), 0, 'f', 2);
+        };
+        for (qsizetype i = from; i < d.prims.size(); ++i) {
+            const Prim &p = d.prims[i];
+            if (p.type == Prim::Text) { // every row on its own, by its start
+                const QStringList rows = p.text.split(u'\n');
+                const QPointF up(-p.dir.y(), p.dir.x());
+                const double h = p.height, total = h * (1 + 1.67 * double(rows.size() - 1));
+                double y = p.vAlign == 2 ? h : p.vAlign == 1 ? h - total / 2 : h - total;
+                for (const QString &t : rows) {
+                    if (!t.trimmed().isEmpty())
+                        r << QStringLiteral("T %1 %2 %3 %4 %5 %6").arg(d.layers[p.layer].name, t, at(p.pts[0] - up * y)).arg(h, 0, 'f', 3).arg(std::atan2(p.dir.y(), p.dir.x()), 0, 'f', 3).arg(p.hAlign);
+                    y += h * 1.67;
+                }
+                continue;
+            }
+            double x0 = 1e18, y0 = 1e18, x1 = -1e18, y1 = -1e18;
+            for (const QPointF &q : p.pts) {
+                const QPointF m = map ? map(q) : q;
+                x0 = std::min(x0, m.x()), x1 = std::max(x1, m.x()), y0 = std::min(y0, m.y()), y1 = std::max(y1, m.y());
+            }
+            r << QStringLiteral("%1 %2 %3 %4 %5 %6").arg(p.type == Prim::Point ? u'P' : p.hatch ? u'H' : p.leader ? u'L' : u'G').arg(d.layers[p.layer].name, at({0, 0}).isNull() ? QString() : QStringLiteral("%1,%2").arg(x0, 0, 'f', 1).arg(y0, 0, 'f', 1),
+                                                          QStringLiteral("%1,%2").arg(x1, 0, 'f', 1).arg(y1, 0, 'f', 1)).arg(p.arrow.isEmpty() ? 0 : 1).arg(qRed(p.color) / 16 * 256 + qGreen(p.color) / 16 * 16 + qBlue(p.color) / 16);
+        }
+        return r;
+    }
+
+    void attachDrawing_data()
+    {
+        QTest::addColumn<QString>("base");
+        QTest::addColumn<QString>("part");
+        const QStringList zone5{QStringLiteral("texts_r2010"), QStringLiteral("texts_r12"), QStringLiteral("barwice_pl2000_strefa5"), QStringLiteral("hatches_r2010"), QStringLiteral("leaders_r2010")};
+        const QStringList zone6{QStringLiteral("blocks_r12"), QStringLiteral("blocks_r2010"), QStringLiteral("szczecinek_pl2000_strefa6")};
+        for (const QStringList &zone : {zone5, zone6})
+            for (const QString &b : zone)
+                for (const QString &p : zone)
+                    if (b != p)
+                        QTest::newRow(qPrintable(b + u'+' + p)) << b << p;
+    }
+    // The other drawing looks the same after being written into this one
+    void attachDrawing()
+    {
+        QFETCH(QString, base);
+        QFETCH(QString, part);
+        const auto file = [](const QString &n) { return QStringLiteral(TEST_DATA "/%1.dxf").arg(n); };
+        MainWindow w;
+        w.quiet = true;
+        QCOMPARE(w.openFile(file(base)), QString());
+        const Drawing a = w.session.drawing(), b = readDxfFile(file(part));
+        QCOMPARE(w.attachDxf(file(part), false), QString());
+        const Drawing &d = w.session.drawing();
+        QCOMPARE(looks(d).mid(0, looks(a).size()), looks(a)); // the first one is untouched
+        QStringList want = looks(b), got = looks(d, a.prims.size());
+        const bool old = a.version < QLatin1String("AC1012");
+        if (old) { // R12 has neither hatches nor leaders: their outlines stay
+            for (QStringList *l : {&want, &got})
+                for (QString &x : *l)
+                    if (x[0] == u'H' || x[0] == u'L' || x[0] == u'G') {
+                        QStringList f = x.split(u' ');
+                        f[0] = QStringLiteral("G");
+                        f[f.size() - 2] = QStringLiteral("0");
+                        x = f.join(u' ');
+                    }
+        }
+        QCOMPARE(got.size(), want.size());
+        for (int i = 0; i < got.size(); ++i)
+            QCOMPARE(got[i], want[i]);
+        // saving, separate layers, taking it out again
+        const QString out = dir_.filePath("joined.dxf");
+        QCOMPARE(w.saveDxf(out), QString());
+        QCOMPARE(looks(readDxfFile(out)), looks(d));
+        if (const QString s = qEnvironmentVariable("SHOTS"); !s.isEmpty()) {
+            const QString copy = s + QStringLiteral("/joined_%1_%2.dxf").arg(base, part);
+            QFile::remove(copy);
+            QFile::copy(out, copy);
+        }
+        QVERIFY(!w.saveDxf(file(part)).isEmpty()); // never over a source
+        QCOMPARE(w.detachDxf(0), QString());
+        QCOMPARE(looks(w.session.drawing()), looks(a));
+        QCOMPARE(w.attachDxf(file(part), true), QString());
+        for (qsizetype i = a.prims.size(); i < w.session.drawing().prims.size(); ++i)
+            QVERIFY(w.session.drawing().layers[w.session.drawing().prims[i].layer].name.endsWith(QStringLiteral("_2")));
+        QVERIFY(!w.attachDxf(file(part), true).isEmpty()); // twice the same
+        w.session.markSaved();
+    }
+
+    void attachOtherSystem()
+    {
+        // a drawing in PL-1992 lands in its place in zone 6
+        MainWindow w;
+        w.quiet = true;
+        QCOMPARE(w.openFile(data("szczecinek_pl2000_strefa6.dxf")), QString());
+        const Drawing a = w.session.drawing();
+        w.addAllVertices();
+        const auto n = w.session.state().points.size();
+        QCOMPARE(w.attachDxf(QStringLiteral(TEST_DATA "/szczecinek_pl1992.dxf"), true), QString());
+        QVERIFY(w.statusBar()->currentMessage().contains(QStringLiteral("Przeliczono z układu PL-1992")));
+        const Drawing &d = w.session.drawing();
+        const Drawing b = readDxfFile(QStringLiteral(TEST_DATA "/szczecinek_pl1992.dxf"));
+        QCOMPARE(d.prims.size(), a.prims.size() + b.prims.size());
+        for (int i = 0; i < b.prims.size(); ++i)
+            for (int k = 0; k < b.prims[i].verts.size(); ++k) {
+                const QPointF got = d.prims[i + a.prims.size()].verts[k].p(), want = *convertCrs(b.prims[i].verts[k].p(), Crs::Pl1992, Crs::S6), near = got - a.prims[i].verts[k].p();
+                QVERIFY(std::hypot(got.x() - want.x(), got.y() - want.y()) < 1e-4);
+                QVERIFY(std::hypot(near.x(), near.y()) < 3); // a similar drawing of the same place
+            }
+        QCOMPARE(w.session.state().points.size(), n);
+        w.session.markSaved();
+    }
+
+    void projectFile()
+    {
+        QTemporaryDir box;
+        const QString dxf = box.filePath("rysunek.dxf"), other = box.filePath("czesc 2.dxf"), file = box.filePath("praca.geotools");
+        QVERIFY(QFile::copy(QStringLiteral(TEST_DATA "/../../examples/przylacze_energetyczne.dxf"), dxf));
+        QVERIFY(QFile::copy(data("szczecinek_pl2000_strefa6.dxf"), other));
+        const auto same = [](const Session &a, const Session &b) {
+            QJsonObject x = a.toJson(), y = b.toJson();
+            for (QJsonObject *o : {&x, &y})
+                for (const char *k : {"path", "parts"}) // the folder may differ
+                    o->remove(QLatin1String(k));
+            return x == y;
+        };
+        const auto prim = [](const MainWindow &w, const QString &t) {
+            for (int i = 0; i < w.session.drawing().prims.size(); ++i)
+                if (w.session.drawing().prims[i].text == t)
+                    return MapView::TextRef{-1, i};
+            return MapView::TextRef{};
+        };
+        MainWindow w;
+        w.quiet = true;
+        w.show();
+        QCOMPARE(w.openFile(dxf), QString());
+        QCOMPARE(w.attachDxf(other, false), QString());
+        w.addAllVertices();
+        QCOMPARE(w.makeLines(QStringLiteral("LINIE"), {}), QString());
+        Session::State s = w.session.state();
+        s.points[3].moved = true;
+        s.points[3].label = {4, 5};
+        s.points[4].noLeader = true;
+        w.session.apply(s);
+        Note n;
+        n.text = QStringLiteral("uwaga ąę");
+        n.at = s.points[0].v.p() + QPointF(5, 5);
+        w.addNote(n);
+        w.moveText(prim(w, QStringLiteral("124/1")), {2, 1});
+        w.changeText(prim(w, QStringLiteral("124/2")), QStringLiteral("124/2A"), 0, 3);
+        w.removeText(prim(w, QStringLiteral("eNA")));
+        w.deleteLayer(QStringLiteral("DROGA"));
+        w.session.setLayerVisible(QStringLiteral("GAZ"), false);
+        w.session.setLayerVisible(QStringLiteral("LINIE"), false);
+        w.session.setSketch(250, 0.8);
+        w.session.setTextScale(1.4);
+        w.session.setPointStyle({Session::PointStyle::Cross, 0.7, qRgb(0, 70, 190)});
+        w.printSettings.sheets = {{{6414250, 5953620}, true}, {{6414300, 5953620}, false}};
+        w.printSettings.space = 45;
+        w.printSettings.paper = QPageSize::A3;
+        QCOMPARE(w.saveProject(file), QString());
+        QVERIFY(!w.session.modified());
+
+        MainWindow v;
+        v.quiet = true;
+        v.show();
+        QCOMPARE(v.openProject(file), QString());
+        QVERIFY(!v.session.modified());
+        QVERIFY(same(v.session, w.session));
+        QCOMPARE(looks(v.session.drawing()), looks(w.session.drawing()));
+        QCOMPARE(v.session.pointStyle().mm, 0.7);
+        QCOMPARE(v.printSettings.sheets.size(), 2);
+        QVERIFY(v.printSettings.sheets[0].landscape && v.printSettings.space == 45 && v.printSettings.paper == QPageSize::A3);
+        QVERIFY(!v.session.layerVisible(QStringLiteral("GAZ")) && !v.session.layerVisible(QStringLiteral("LINIE")) && v.session.layerVisible(QStringLiteral("WODOCIAG")));
+        const auto &la = map(v)->labels(), &lb = map(w)->labels();
+        for (int i = 0; i < la.size(); ++i)
+            QCOMPARE(la[i].box, lb[i].box);
+        QVERIFY(v.windowTitle().contains(QStringLiteral("praca.geotools + 1 DXF")));
+        QTest::qWait(50);
+        shot(v, "22_project.png");
+
+        // the whole folder on another computer
+        QTemporaryDir away;
+        for (const char *f : {"rysunek.dxf", "czesc 2.dxf", "praca.geotools"})
+            QVERIFY(QFile::copy(box.filePath(QLatin1String(f)), away.filePath(QLatin1String(f))));
+        QCOMPARE(QFileInfo(v.drawingOf(away.filePath("praca.geotools"))).canonicalFilePath(), QFileInfo(away.filePath("rysunek.dxf")).canonicalFilePath());
+        QCOMPARE(v.openProject(away.filePath("praca.geotools")), QString());
+        QVERIFY(same(v.session, w.session));
+        // the drawing is missing, or the file is not a project: nothing changes
+        QVERIFY(QFile::remove(away.filePath("czesc 2.dxf")) && QFile::remove(box.filePath("czesc 2.dxf")));
+        QVERIFY(v.openProject(away.filePath("praca.geotools")).contains(QStringLiteral("czesc 2.dxf")));
+        QVERIFY(!v.openProject(dxf).isEmpty());
+        QVERIFY(same(v.session, w.session));
+        w.session.markSaved();
+        v.session.markSaved();
+    }
+
+    void newerDrawing()
+    {
+        QTemporaryDir box;
+        const QString dxf = box.filePath("a.dxf"), newer = box.filePath("b.dxf"), file = box.filePath("a.geotools");
+        QVERIFY(QFile::copy(QStringLiteral(TEST_DATA "/../../examples/przylacze_energetyczne.dxf"), dxf));
+        MainWindow w;
+        w.quiet = true;
+        w.show();
+        QCOMPARE(w.openFile(dxf), QString());
+        w.addAllVertices();
+        TextPoints t;
+        t.pts = {{QStringLiteral("wolny"), 5953700, 6414100, 0}};
+        QVERIFY(w.importPoints(t, {Crs::S6, false, false}).isEmpty());
+        const auto find = [&](const QString &x) {
+            for (int i = 0; i < w.session.drawing().prims.size(); ++i)
+                if (w.session.drawing().prims[i].text == x)
+                    return MapView::TextRef{-1, i};
+            return MapView::TextRef{};
+        };
+        w.changeText(find(QStringLiteral("124/3")), QStringLiteral("124/3 nowa"), 0, 0);
+        w.changeText(find(QStringLiteral("124/1")), QStringLiteral("124/1 nowa"), 0, 0);
+        const auto &pts = w.session.state().points;
+        const auto count = pts.size();
+        QVector<Vertex> before;
+        for (const SurveyPoint &p : pts)
+            before << p.v;
+        QCOMPARE(w.saveProject(file), QString());
+        // the newer file: the gas pipe moved away, the text 124/1 gone, something new in front
+        {
+            MainWindow e;
+            QCOMPARE(e.openFile(dxf), QString());
+            for (int i = 0; i < e.session.drawing().prims.size(); ++i)
+                if (e.session.drawing().prims[i].text == QStringLiteral("124/1"))
+                    e.removeText({-1, i});
+            e.deleteLayer(QStringLiteral("GAZ"));
+            const QString half = box.filePath("half.dxf");
+            QCOMPARE(e.saveDxf(half), QString());
+            QFile f(half);
+            QVERIFY(f.open(QIODevice::ReadOnly));
+            QByteArray raw = f.readAll();
+            const qsizetype at = raw.indexOf("ENTITIES") + 9;
+            raw.insert(at, "  0\nTEXT\n  5\nFFF0\n100\nAcDbEntity\n  8\nOPISY\n100\nAcDbText\n 10\n6414200.0\n 20\n5953700.0\n 40\n1.0\n  1\nnowy\n100\nAcDbText\n");
+            QFile o(newer);
+            QVERIFY(o.open(QIODevice::WriteOnly));
+            o.write(raw);
+            e.session.markSaved();
+        }
+        const Drawing old = readDxfFile(dxf);
+        const auto check = [&] {
+            QCOMPARE(w.session.state().points.size(), count);
+            for (int i = 0; i < count; ++i)
+                QVERIFY(w.session.state().points[i].v.x == before[i].x && w.session.state().points[i].v.y == before[i].y);
+            QVERIFY(find(QStringLiteral("124/3 nowa")).valid() && find(QStringLiteral("nowy")).valid() && !find(QStringLiteral("124/1 nowa")).valid());
+            const QString said = w.statusBar()->currentMessage();
+            QVERIFY2(said.contains(QStringLiteral("124/1")) && !said.contains(QStringLiteral("wolny")), qPrintable(said));
+            const auto rows = w.findChild<QTableView *>()->selectionModel()->selectedRows();
+            QVERIFY(!rows.isEmpty());
+            for (const QModelIndex &r : rows) { // exactly points of the gas pipe
+                bool gas = false;
+                for (const Prim &p : old.prims)
+                    for (const Vertex &v : p.verts)
+                        gas = gas || (old.layers[p.layer].name == QStringLiteral("GAZ") && std::hypot(v.x - before[r.row()].x, v.y - before[r.row()].y) < 0.02);
+                QVERIFY(gas);
+            }
+        };
+        QCOMPARE(w.replaceDrawing(newer), QString());
+        check();
+        w.session.markSaved();
+        // the same when the file was overwritten and the project is opened later
+        QVERIFY(QFile::remove(dxf) && QFile::copy(newer, dxf));
+        QCOMPARE(w.openProject(file), QString());
+        check();
+        // another coordinate system is refused
+        QVERIFY(w.replaceDrawing(data("barwice_pl2000_strefa5.dxf")).contains(QStringLiteral("innym układzie")));
+        QCOMPARE(w.session.state().points.size(), count);
+        w.session.markSaved();
     }
 
     void severalLayers()
