@@ -16,7 +16,19 @@ Run "$Vcpkg\vcpkg.exe" install 'proj[core]' "--triplet=$triplet" "--host-triplet
 
 Run cmake -S . -B build -A x64 "-DCMAKE_TOOLCHAIN_FILE=$Vcpkg\scripts\buildsystems\vcpkg.cmake" "-DVCPKG_TARGET_TRIPLET=$triplet" "-DVCPKG_HOST_TRIPLET=$triplet"
 Run cmake --build build --config Release --parallel
-if (-not $SkipTests) { Run ctest --test-dir build -C Release --output-on-failure --timeout 180 }
+if (-not $SkipTests) {
+    & ctest --test-dir build -C Release --output-on-failure --timeout 180
+    if ($LASTEXITCODE -ne 0) {
+        # ctest does not always catch the output on Windows, so the tests write it to a file
+        $env:PATH = "$PWD\build\Release;$env:PATH"
+        foreach ($t in 'core_test', 'ui_test') {
+            & "build\Release\$t.exe" -o "$t.txt,txt"
+            Get-Content "$t.txt" | Select-String -Pattern 'FAIL|XPASS|Actual|Expected|Loc:|Totals' | ForEach-Object { $_.Line }
+            Remove-Item "$t.txt"
+        }
+        throw 'Tests failed'
+    }
+}
 
 $app = 'dist\geoTools'
 if (Test-Path $app) { Remove-Item $app -Recurse -Force }
