@@ -761,6 +761,18 @@ private slots:
         w.session.setLayerVisible(QStringLiteral("LINIA_NN_ISTN"), true);
         click(nn.verts[0].p());
         click(nn.verts[1].p());
+        // the line is caught, not the sign of a pole on it, whatever the size of the window
+        for (int i = 0; i < 25; ++i) {
+            w.resize(1000 + i * 13, 700 + i * 9);
+            map->fit();
+            map->setMode(MapView::Measure);
+            for (const Vertex &v : nn.verts)
+                click(v.p());
+            QVERIFY2(is(4) && std::all_of(map->legs().cbegin(), map->legs().cend(), [](const MapView::Leg &l) { return l.linked; }), qPrintable(QString::number(i)));
+        }
+        map->setMode(MapView::Measure);
+        click(nn.verts[0].p());
+        click(nn.verts[1].p());
         // changing or replacing the drawing while measuring
         w.deleteLayer(QStringLiteral("LINIA_NN_ISTN"));
         map->grab();

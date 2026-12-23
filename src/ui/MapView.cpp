@@ -77,7 +77,9 @@ int MapView::lineAt(QPointF w, double tol)
         if (!l.box.adjusted(-tol, -tol, tol, tol).contains(w) || !s_->layerVisible(l.layer))
             continue;
         // a drawn line wins over the edge of a hatch in the same place
-        const double behind = !l.prims.isEmpty() && s_->drawing().prims[l.prims[0]].hatch ? 1 / v_.scale : 0;
+        const double behind = !l.prims.isEmpty() && s_->drawing().prims[l.prims[0]].hatch ? 1 / v_.scale
+                              : mode_ == Measure && l.closed && std::max(l.box.width(), l.box.height()) * v_.scale < 40 ? 6 / v_.scale // the sign of a pole or a manhole
+                                                                                                                       : 0;
         for (qsizetype k = 1; k < l.pts.size(); ++k) {
             const QPointF a = l.pts[k - 1], ab = l.pts[k] - a, aw = w - a;
             const double len = QPointF::dotProduct(ab, ab);
