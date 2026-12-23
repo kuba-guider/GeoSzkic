@@ -761,15 +761,17 @@ private slots:
         w.session.setLayerVisible(QStringLiteral("LINIA_NN_ISTN"), true);
         click(nn.verts[0].p());
         click(nn.verts[1].p());
-        // the line is caught, not the sign of a pole on it, whatever the size of the window
+        // the line is caught, not the sign of a pole on it, also when the sign is a pixel wide
         for (int i = 0; i < 25; ++i) {
-            w.resize(1000 + i * 13, 700 + i * 9);
             map->fit();
+            QWheelEvent out(map->rect().center(), map->mapToGlobal(map->rect().center()), {}, QPoint(0, -i * 30), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+            QApplication::sendEvent(map, &out);
             map->setMode(MapView::Measure);
             for (const Vertex &v : nn.verts)
                 click(v.p());
             QVERIFY2(is(4) && std::all_of(map->legs().cbegin(), map->legs().cend(), [](const MapView::Leg &l) { return l.linked; }), qPrintable(QString::number(i)));
         }
+        map->fit();
         map->setMode(MapView::Measure);
         click(nn.verts[0].p());
         click(nn.verts[1].p());
