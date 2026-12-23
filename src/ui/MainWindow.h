@@ -91,7 +91,9 @@ private:
     QDoubleSpinBox *shapeMm_;
     QPushButton *restore_;
     QWidget *searchBar_, *sheetBar_;
-    QComboBox *sheetPaper_, *sheetScale_, *sheetTurn_;
+    QComboBox *sheetPaper_, *sheetScale_, *sheetTurn_, *sheetFoot_;
+    QDoubleSpinBox *sheetSpace_;
+    int sheetsAt_ = 0; // scale the sheets were last arranged for
     QLabel *sheetInfo_;
     QDoubleSpinBox *textScale_;
     double noteMm_ = 2, noteAngle_ = 0; // of the last note
@@ -129,6 +131,7 @@ private:
     void showSheets(); // brings the sheet bar up to date
     void setTool(MapView::Mode m, const QString &hint = {});
     void openPrint();
+    void changeSheets(const PrintSettings &before);
     bool askText(QString &text, double &angle, double &mm, const QString &title);
     void askNote(QPointF at);
     void askChange(MapView::TextRef t);

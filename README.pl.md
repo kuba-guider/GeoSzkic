@@ -23,7 +23,7 @@ Natywny program dla geodetów do pracy z rysunkami DXF. Pokazuje rysunek, rozbij
 - **Numery punktów**, które omijają linie, opisy, punkty i siebie nawzajem, i które można przeciągać; numer ustawiony dalej stoi na kresce połączonej z punktem. Znak punktu (kółko, kropka lub krzyżyk), jego wielkość i kolor są do wyboru
 - **Długość zaznaczonej linii** od początku do końca, także złożonej z kilku kawałków na jednej warstwie, albo suma odcinków między klikniętymi punktami A, B, C…; w metrach ze współrzędnych pliku
 - **Teksty**: własne można wstawiać, przesuwać i obracać; teksty z rysunku też można przesunąć, obrócić, powiększyć, zmienić lub usunąć oraz pokazać większe albo mniejsze
-- **Arkusze** ustawiane ręcznie na rysunku, dowolna liczba drukowana razem
+- **Arkusze** ustawiane ręcznie na rysunku, dowolna liczba drukowana razem; na dole można zostawić puste miejsce na tabelkę
 - **Wydruk i PDF** od A4 do A0 w dowolnej skali, z opcjonalną ramką, tabelką i wykazem współrzędnych
 - **Układy współrzędnych**: PL-2000 strefy 5–8 i PL-1992, rozpoznawane automatycznie
 - **Cofanie i ponawianie** (200 kroków) oraz kopia robocza na wypadek awarii

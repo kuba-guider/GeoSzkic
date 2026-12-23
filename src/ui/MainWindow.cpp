@@ -150,6 +150,9 @@ MainWindow::MainWindow()
         rows_.clear();
         pointLayer_->setEditText(freeLayerName(session.drawing(), {}, QStringLiteral("PUNKTY")));
         printSettings = {};
+        printSettings.footer = QSettings().value(QStringLiteral("print/footer"), false).toBool();
+        printSettings.space = std::clamp(QSettings().value(QStringLiteral("print/space"), 0.0).toDouble(), 0.0, 200.0);
+        sheetsAt_ = session.sketchScale();
         printSettings.title = QFileInfo(session.path()).completeBaseName();
         const QRectF b = session.visibleBox();
         printSettings.landscape = b.width() > b.height() * 1.1;
@@ -426,8 +429,11 @@ QWidget *MainWindow::buildSearch()
 QWidget *MainWindow::buildSheets()
 {
     sheetBar_ = new QWidget;
-    auto *l = new QHBoxLayout(sheetBar_);
-    l->setContentsMargins(8, 6, 8, 6);
+    auto *rows = new QVBoxLayout(sheetBar_); // two rows, so that a small window has room for them
+    rows->setContentsMargins(8, 6, 8, 6);
+    auto *l = new QHBoxLayout, *second = new QHBoxLayout;
+    rows->addLayout(l);
+    rows->addLayout(second);
     sheetPaper_ = new QComboBox;
     for (const auto &[name, id] : std::initializer_list<std::pair<const char *, QPageSize::PageSizeId>>{{"A4", QPageSize::A4}, {"A3", QPageSize::A3}, {"A2", QPageSize::A2}, {"A1", QPageSize::A1}, {"A0", QPageSize::A0}})
         sheetPaper_->addItem(QLatin1String(name), int(id));
@@ -438,14 +444,27 @@ QWidget *MainWindow::buildSheets()
     sheetInfo_ = new QLabel;
     auto *clear = new QPushButton(QStringLiteral("Usuń wszystkie"));
     auto *print = new QPushButton(QStringLiteral("Drukuj / PDF…"));
-    for (QWidget *w : std::initializer_list<QWidget *>{sheetPaper_, sheetTurn_, sheetScale_, sheetInfo_})
+    sheetFoot_ = new QComboBox;
+    sheetSpace_ = new QDoubleSpinBox;
+    fillFoot(sheetFoot_, sheetSpace_);
+    for (QWidget *w : std::initializer_list<QWidget *>{sheetPaper_, sheetTurn_, sheetScale_, sheetFoot_, sheetSpace_})
         l->addWidget(w);
     l->addStretch();
-    l->addWidget(clear);
-    l->addWidget(print);
+    second->addWidget(sheetInfo_);
+    second->addStretch();
+    second->addWidget(clear);
+    second->addWidget(print);
+    const auto foot = [this] {
+        const PrintSettings before = printSettings;
+        readFoot(sheetFoot_, sheetSpace_, printSettings);
+        changeSheets(before);
+    };
+    connect(sheetFoot_, &QComboBox::activated, this, foot);
+    connect(sheetSpace_, &QDoubleSpinBox::valueChanged, this, foot);
     connect(sheetPaper_, &QComboBox::activated, this, [this] {
+        const PrintSettings before = printSettings;
         printSettings.paper = QPageSize::PageSizeId(sheetPaper_->currentData().toInt());
-        map_->update();
+        changeSheets(before);
     });
     connect(sheetTurn_, &QComboBox::activated, this, [this](int i) {
         const int n = map_->chosenSheet();
@@ -463,8 +482,26 @@ QWidget *MainWindow::buildSheets()
     return sheetBar_;
 }
 
+void MainWindow::changeSheets(const PrintSettings &before)
+{
+    keepTogether(before, session.sketchScale(), printSettings, session.sketchScale());
+    showSheets();
+    map_->update();
+}
+
 void MainWindow::showSheets()
 {
+    if (sheetsAt_ != session.sketchScale()) { // wherever the scale was changed
+        if (sheetsAt_)
+            keepTogether(PrintSettings(printSettings), sheetsAt_, printSettings, session.sketchScale());
+        sheetsAt_ = session.sketchScale();
+    }
+    showFoot(sheetFoot_, sheetSpace_, printSettings);
+    if (session.hasDrawing()) { // the bottom is usually the same for every drawing
+        QSettings s;
+        s.setValue(QStringLiteral("print/footer"), printSettings.footer);
+        s.setValue(QStringLiteral("print/space"), printSettings.space);
+    }
     sheetPaper_->setCurrentIndex(sheetPaper_->findData(int(printSettings.paper)));
     const int n = map_->chosenSheet();
     sheetTurn_->setCurrentIndex(n >= 0 && n < printSettings.sheets.size() ? printSettings.sheets[n].landscape : printSettings.landscape);

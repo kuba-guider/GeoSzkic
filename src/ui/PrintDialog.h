@@ -9,6 +9,7 @@
 
 class QCheckBox;
 class QComboBox;
+class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
@@ -62,6 +63,11 @@ private:
     void renderMap();
 };
 
+// What is at the bottom of a sheet: a choice and the height of the empty place
+void fillFoot(QComboBox *foot, QDoubleSpinBox *space);
+void showFoot(QComboBox *foot, QDoubleSpinBox *space, const PrintSettings &o);
+void readFoot(const QComboBox *foot, const QDoubleSpinBox *space, PrintSettings &o);
+
 class PrintDialog : public QDialog {
     Q_OBJECT
 public:
@@ -76,7 +82,9 @@ private:
     QLineEdit *title_;
     QComboBox *paper_, *orient_, *scale_, *range_;
     QPushButton *fit_, *middle_;
-    QCheckBox *labels_, *frame_, *footer_, *table_;
+    QCheckBox *labels_, *frame_, *table_;
+    QComboBox *foot_;
+    QDoubleSpinBox *space_;
     QLabel *info_, *pageInfo_;
     QPushButton *prev_, *next_;
 

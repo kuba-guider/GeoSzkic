@@ -956,7 +956,8 @@ private slots:
         // the smallest dot, 0.1 mm, is still there on a 600 dpi printout
         w.session.setPointStyle({Session::PointStyle::Dot, 0.1, qRgb(0, 0, 0)});
         for (QDoubleSpinBox *b : w.findChildren<QDoubleSpinBox *>())
-            QVERIFY(b->minimum() == 0.1 || b->suffix() == QStringLiteral(" %"));
+            if (b->toolTip().endsWith(QStringLiteral("na papierze")))
+                QCOMPARE(b->minimum(), 0.1);
         QImage tiny(60, 60, QImage::Format_RGB32);
         tiny.fill(Qt::white);
         QPainter tp(&tiny);
@@ -1352,6 +1353,63 @@ private slots:
         w.addAllVertices();
         QTest::qWait(50);
         shot(w, "18_sheets.png");
+        for (QComboBox *b : w.findChildren<QComboBox *>())
+            if (const int i = b->findText(QStringLiteral("Puste miejsce")); i >= 0 && b->isVisible()) {
+                b->setCurrentIndex(i);
+                emit b->activated(i);
+            }
+        QVERIFY(!o.footer && o.space == 30);
+        QTest::qWait(50);
+        shot(w, "20_space.png");
+        {
+            PrintDialog empty(w.session, w.points, o, {}, &w);
+            empty.show();
+            QTest::qWait(50);
+            shot(empty, "21_space_print.png");
+            QVERIFY2(empty.minimumSizeHint().height() <= 720, qPrintable(QString::number(empty.minimumSizeHint().height()))); // fits a 768 px laptop screen
+        }
+        o.space = 0;
+        // an empty place at the bottom makes the sheets lower; they still touch
+        {
+            PrintSettings g;
+            const double w4 = 190 * 0.25, h4 = 277 * 0.25;
+            const QPointF at(1000, 2000);
+            g.sheets = {{at, false}, {at + QPointF(w4, 0), false}, {at + QPointF(0, -h4), false}, {at + QPointF(w4, -h4), false}, {at + QPointF(500, 500), false}};
+            const auto grid = [](const PrintSettings &p, int scale) { // a 2 x 2 block without gaps, equal edges
+                const QRectF a = sheetArea(p, p.sheets[0], scale), b = sheetArea(p, p.sheets[1], scale), c = sheetArea(p, p.sheets[2], scale), e = sheetArea(p, p.sheets[3], scale);
+                const auto same = [](double x, double y) { return std::abs(x - y) < 1e-6; };
+                return same(a.right(), b.left()) && same(a.top(), b.top()) && same(a.top(), c.bottom()) && same(a.left(), c.left()) && same(c.right(), e.left()) && same(b.top(), e.bottom());
+            };
+            QVERIFY(grid(g, 250));
+            PrintSettings s2 = g;
+            s2.space = 40;
+            QVERIFY(!grid(s2, 250));
+            keepTogether(g, 250, s2, 250);
+            QVERIFY(grid(s2, 250));
+            QVERIFY(std::abs(sheetArea(s2, s2.sheets[0], 250).height() - 237 * 0.25) < 1e-6);
+            QCOMPARE(s2.sheets[0].center, at);
+            QCOMPARE(s2.sheets[4].center, at + QPointF(500, 500)); // on its own: stays
+            PrintSettings s3 = s2;
+            s3.paper = QPageSize::A3;
+            keepTogether(s2, 250, s3, 500);
+            QVERIFY(grid(s3, 500));
+            PrintSettings s4 = s3;
+            s4.footer = true;
+            keepTogether(s3, 500, s4, 500);
+            QVERIFY(grid(s4, 500));
+            QCOMPARE(sheetFor(s4).foot.height(), 18.0); // the title block goes before the empty place
+        }
+        // nothing at all is drawn in the empty place
+        {
+            PrintSettings e;
+            e.space = 60;
+            const QString file = qEnvironmentVariable("SHOTS", dir_.path()) + QStringLiteral("/space.pdf");
+            QPrinter q(QPrinter::HighResolution);
+            q.setOutputFormat(QPrinter::PdfFormat);
+            q.setOutputFileName(file);
+            QCOMPARE(printSession(q, w.session, w.points, e).pages, 1);
+            QCOMPARE(sheetFor(e).map.bottom(), 297.0 - 10 - 60);
+        }
         // every sheet is a page of its own size, showing its own place
         o.footer = true;
         o.table = true;

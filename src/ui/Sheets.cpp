@@ -1,4 +1,6 @@
 #include "Sheets.h"
+#include <algorithm>
+#include <cmath>
 
 PrintSettings PrintSettings::at(int i) const
 {
@@ -18,7 +20,7 @@ Sheet sheetFor(const PrintSettings &o)
     Sheet s;
     s.paper = QRectF(QPointF(0, 0), z);
     s.page = s.paper.adjusted(10, 10, -10, -10);
-    const double foot = o.footer ? 18 : 0;
+    const double foot = o.footer ? 18 : std::clamp(o.space, 0.0, s.page.height() * 0.6);
     s.map = s.page.adjusted(0, 0, 0, -foot);
     s.foot = QRectF(s.page.left(), s.map.bottom(), s.page.width(), foot);
     return s;
@@ -30,4 +32,48 @@ QRectF sheetArea(const PrintSettings &o, const PrintSettings::Spot &s, int scale
     one.landscape = s.landscape;
     const QSizeF z = sheetFor(one).map.size() * (scale / 1000.0);
     return {s.center.x() - z.width() / 2, s.center.y() - z.height() / 2, z.width(), z.height()};
+}
+
+void keepTogether(const PrintSettings &before, int scaleBefore, PrintSettings &now, int scale)
+{
+    const int n = int(std::min(before.sheets.size(), now.sheets.size()));
+    QVector<QRectF> was;
+    for (int i = 0; i < n; ++i)
+        was << sheetArea(before, before.sheets[i], scaleBefore);
+    const auto same = [](double a, double b) { return std::abs(a - b) < 0.001; };
+    // Moves b to the neighbour a the way it was: touching side by side, or one above the other
+    const auto follow = [&](int a, int b) {
+        const QRectF &p = was[a], &q = was[b];
+        const bool across = q.top() < p.bottom() - 0.001 && q.bottom() > p.top() + 0.001, along = q.left() < p.right() - 0.001 && q.right() > p.left() + 0.001;
+        const QRectF at = sheetArea(now, now.sheets[a], scale);
+        const QSizeF size = sheetArea(now, now.sheets[b], scale).size();
+        // the free direction: equal edges stay equal, other shifts keep their proportion
+        const auto slide = [&](double p0, double p1, double q0, double q1, double a0, double a1, double len) {
+            return same(p0, q0) ? a0 + len / 2 : same(p1, q1) ? a1 - len / 2 : (a0 + a1) / 2 + ((q0 + q1) - (p0 + p1)) / 2 * (a1 - a0) / (p1 - p0);
+        };
+        if (across && (same(p.right(), q.left()) || same(p.left(), q.right()))) {
+            const double x = same(p.right(), q.left()) ? at.right() + size.width() / 2 : at.left() - size.width() / 2;
+            now.sheets[b].center = {x, slide(p.top(), p.bottom(), q.top(), q.bottom(), at.top(), at.bottom(), size.height())};
+            return true;
+        }
+        if (along && (same(p.bottom(), q.top()) || same(p.top(), q.bottom()))) {
+            const double y = same(p.bottom(), q.top()) ? at.bottom() + size.height() / 2 : at.top() - size.height() / 2;
+            now.sheets[b].center = {slide(p.left(), p.right(), q.left(), q.right(), at.left(), at.right(), size.width()), y};
+            return true;
+        }
+        return false;
+    };
+    QVector<bool> done(n, false);
+    for (int root = 0; root < n; ++root) {
+        if (done[root])
+            continue;
+        done[root] = true;
+        QVector<int> queue{root};
+        for (qsizetype k = 0; k < queue.size(); ++k)
+            for (int b = 0; b < n; ++b)
+                if (!done[b] && follow(queue[k], b)) {
+                    done[b] = true;
+                    queue << b;
+                }
+    }
 }

@@ -2,6 +2,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDate>
+#include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -318,6 +319,33 @@ void SheetPreview::mouseReleaseEvent(QMouseEvent *e)
 
 // ---- Dialog ----
 
+void fillFoot(QComboBox *foot, QDoubleSpinBox *space)
+{
+    foot->addItems({QStringLiteral("Bez tabelki"), QStringLiteral("Tabelka"), QStringLiteral("Puste miejsce")});
+    foot->setToolTip(QStringLiteral("Tabelka: tytuł, skala i układ. Puste miejsce: na własną tabelkę lub pieczątkę."));
+    space->setRange(5, 200);
+    space->setDecimals(0);
+    space->setSingleStep(5);
+    space->setSuffix(QStringLiteral(" mm"));
+    space->setValue(30);
+    space->setToolTip(QStringLiteral("Wysokość pustego miejsca na dole"));
+}
+
+void showFoot(QComboBox *foot, QDoubleSpinBox *space, const PrintSettings &o)
+{
+    const QSignalBlocker a(foot), b(space);
+    foot->setCurrentIndex(o.footer ? 1 : o.space > 0 ? 2 : 0);
+    if (o.space > 0)
+        space->setValue(o.space);
+    space->setVisible(!o.footer && o.space > 0);
+}
+
+void readFoot(const QComboBox *foot, const QDoubleSpinBox *space, PrintSettings &o)
+{
+    o.footer = foot->currentIndex() == 1;
+    o.space = foot->currentIndex() == 2 ? space->value() : 0;
+}
+
 PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QPointF viewCenter, QWidget *parent)
     : QDialog(parent), s_(s), pts_(pts), o_(o)
 {
@@ -346,11 +374,13 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     viewBtn->setToolTip(QStringLiteral("Środek arkusza tam, gdzie środek widoku w głównym oknie"));
     labels_ = new QCheckBox(QStringLiteral("Numery punktów"));
     frame_ = new QCheckBox(QStringLiteral("Ramka"));
-    footer_ = new QCheckBox(QStringLiteral("Tabelka na dole (tytuł, skala, układ)"));
+    foot_ = new QComboBox;
+    space_ = new QDoubleSpinBox;
+    fillFoot(foot_, space_);
+    showFoot(foot_, space_, o);
     table_ = new QCheckBox(QStringLiteral("Wykaz współrzędnych na osobnej stronie"));
     labels_->setChecked(o.labels);
     frame_->setChecked(o.frame);
-    footer_->setChecked(o.footer);
     table_->setChecked(o.table);
     table_->setEnabled(pts.rowCount() > 0);
     info_ = new QLabel;
@@ -358,7 +388,7 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     info_->setStyleSheet(QStringLiteral("color: #c4182e"));
 
     auto *form = new QFormLayout;
-    form->setRowWrapPolicy(QFormLayout::WrapAllRows);
+    form->setRowWrapPolicy(QFormLayout::DontWrapRows);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
     if (o.maps() > 1)
         form->addRow(QStringLiteral("Drukuj"), range_);
@@ -366,14 +396,14 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     form->addRow(QStringLiteral("Układ strony"), orient_);
     form->addRow(QStringLiteral("Skala"), scale_);
     form->addRow(fitBtn);
-    auto *hint = new QLabel(QStringLiteral("Rysunek w podglądzie można przesuwać."));
-    hint->setWordWrap(true);
-    form->addRow(hint);
     form->addRow(centerBtn);
     form->addRow(viewBtn);
     form->addRow(labels_);
     form->addRow(frame_);
-    form->addRow(footer_);
+    auto *bottom = new QHBoxLayout;
+    bottom->addWidget(foot_, 1);
+    bottom->addWidget(space_);
+    form->addRow(bottom);
     form->addRow(table_);
     form->addRow(QStringLiteral("Tytuł"), title_);
     auto *printBtn = new QPushButton(QStringLiteral("Drukuj…"));
@@ -399,13 +429,14 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     left->addWidget(pdfBtn);
     left->addWidget(closeBtn);
     auto *panel = new QWidget;
-    panel->setFixedWidth(290);
+    panel->setFixedWidth(310);
     panel->setLayout(left);
     // Enter in the scale or title field must not press a button
     for (QPushButton *b : panel->findChildren<QPushButton *>())
         b->setAutoDefault(false);
 
     preview_ = new SheetPreview(s, pts, o);
+    preview_->setToolTip(QStringLiteral("Rysunek w podglądzie można przesuwać."));
     prev_ = new QPushButton(QStringLiteral("‹ Poprzednia"));
     next_ = new QPushButton(QStringLiteral("Następna ›"));
     prev_->setAutoDefault(false);
@@ -431,8 +462,10 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     connect(title_, &QLineEdit::textChanged, this, changed);
     for (QComboBox *w : {paper_, orient_})
         connect(w, &QComboBox::currentIndexChanged, this, changed);
-    for (QCheckBox *w : {labels_, frame_, footer_, table_})
+    for (QCheckBox *w : {labels_, frame_, table_})
         connect(w, &QCheckBox::toggled, this, changed);
+    connect(foot_, &QComboBox::currentIndexChanged, this, changed);
+    connect(space_, &QDoubleSpinBox::valueChanged, this, changed);
     connect(scale_, &QComboBox::activated, this, &PrintDialog::applyScale);
     connect(scale_->lineEdit(), &QLineEdit::editingFinished, this, &PrintDialog::applyScale);
     connect(fitBtn, &QPushButton::clicked, this, [this] {
@@ -469,6 +502,7 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
 
 void PrintDialog::readControls()
 {
+    const PrintSettings before = o_;
     o_.title = title_->text().trimmed();
     o_.paper = QPageSize::PageSizeId(paper_->currentData().toInt());
     const bool landscape = orient_->currentIndex() == 1;
@@ -478,7 +512,10 @@ void PrintDialog::readControls()
         o_.sheets[preview_->page()].landscape = landscape;
     o_.labels = labels_->isChecked();
     o_.frame = frame_->isChecked();
-    o_.footer = footer_->isChecked();
+    readFoot(foot_, space_, o_);
+    showFoot(foot_, space_, o_);
+    if (o_.paper != before.paper || o_.footer != before.footer || o_.space != before.space)
+        keepTogether(before, s_.sketchScale(), o_, s_.sketchScale());
     o_.table = table_->isChecked();
 }
 
