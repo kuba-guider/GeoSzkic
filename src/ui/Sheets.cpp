@@ -1,4 +1,5 @@
 #include "Sheets.h"
+#include <QJsonArray>
 #include <algorithm>
 #include <cmath>
 
@@ -76,4 +77,36 @@ void keepTogether(const PrintSettings &before, int scaleBefore, PrintSettings &n
                     queue << b;
                 }
     }
+}
+
+QJsonObject toJson(const PrintSettings &o)
+{
+    QJsonArray sheets;
+    for (const PrintSettings::Spot &s : o.sheets)
+        sheets.push_back(QJsonArray{s.center.x(), s.center.y(), s.landscape});
+    QJsonObject r{{"title", o.title}, {"paper", int(o.paper)}, {"landscape", o.landscape}, {"labels", o.labels}, {"frame", o.frame}, {"footer", o.footer}, {"space", o.space}, {"table", o.table}, {"sheets", sheets}};
+    if (o.center)
+        r["center"] = QJsonArray{o.center->x(), o.center->y()};
+    return r;
+}
+
+PrintSettings printSettingsFrom(const QJsonObject &o)
+{
+    PrintSettings r;
+    r.title = o["title"].toString();
+    r.paper = QPageSize::A4;
+    for (const QPageSize::PageSizeId id : {QPageSize::A0, QPageSize::A1, QPageSize::A2, QPageSize::A3})
+        if (int(id) == o["paper"].toInt())
+            r.paper = id;
+    r.landscape = o["landscape"].toBool();
+    r.labels = o["labels"].toBool(true);
+    r.frame = o["frame"].toBool(true);
+    r.footer = o["footer"].toBool();
+    r.space = std::clamp(o["space"].toDouble(), 0.0, 200.0);
+    r.table = o["table"].toBool();
+    if (const QJsonArray c = o["center"].toArray(); c.size() == 2)
+        r.center = QPointF(c[0].toDouble(), c[1].toDouble());
+    for (const QJsonValue v : o["sheets"].toArray())
+        r.sheets.push_back({{v[0].toDouble(), v[1].toDouble()}, v[2].toBool()});
+    return r;
 }

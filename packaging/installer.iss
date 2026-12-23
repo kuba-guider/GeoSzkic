@@ -49,6 +49,11 @@ Name: "{autodesktop}\geoTools"; Filename: "{app}\geoTools.exe"; Tasks: desktopic
 ; Adds geoTools to "Open with" for .dxf files without changing the default program
 Root: HKA; Subkey: "Software\Classes\geoTools.dxf"; ValueType: string; ValueData: "DXF"; Flags: uninsdeletekey
 Root: HKA; Subkey: "Software\Classes\geoTools.dxf\shell\open\command"; ValueType: string; ValueData: """{app}\geoTools.exe"" ""%1"""
+; Projects open in geoTools
+Root: HKA; Subkey: "Software\Classes\geoTools.project"; ValueType: string; ValueData: "Projekt geoTools"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\geoTools.project\DefaultIcon"; ValueType: string; ValueData: "{app}\geoTools.exe,0"
+Root: HKA; Subkey: "Software\Classes\geoTools.project\shell\open\command"; ValueType: string; ValueData: """{app}\geoTools.exe"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\.geotools"; ValueType: string; ValueData: "geoTools.project"; Flags: uninsdeletevalue
 Root: HKA; Subkey: "Software\Classes\.dxf\OpenWithProgids"; ValueType: string; ValueName: "geoTools.dxf"; ValueData: ""; Flags: uninsdeletevalue
 
 [Run]

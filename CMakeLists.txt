@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(geoTools VERSION 0.2.0 LANGUAGES CXX)
+project(geoTools VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -52,6 +52,8 @@ qt_add_resources(geoui icons PREFIX /icons BASE src/ui/icons FILES
   src/ui/icons/fit.png
   src/ui/icons/lengths.png
   src/ui/icons/search.png
+  src/ui/icons/attach.png
+  src/ui/icons/project.png
   src/ui/icons/sheets.png
   src/ui/icons/texts.png
   src/ui/icons/undo.png

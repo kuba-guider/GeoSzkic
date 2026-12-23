@@ -45,7 +45,8 @@ public:
                                      : "\\U+" + QByteArray::number(ch.unicode(), 16).toUpper().rightJustified(4, '0');
         return o;
     }
-    void head(const char *type, const QString &layer, const QByteArray &owner, const char *sub)
+    // aci: colour of the object, 256 = that of its layer
+    void head(const char *type, const QString &layer, const QByteArray &owner, const char *sub, int aci = 256)
     {
         g(0, QByteArray(type));
         if (modern) {
@@ -55,7 +56,9 @@ public:
             g(100, QByteArray("AcDbEntity"));
         }
         g(8, text(layer));
-        if (modern)
+        if (aci != 256)
+            i(62, aci);
+        if (modern && *sub)
             g(100, QByteArray(sub));
     }
 
@@ -217,6 +220,251 @@ private:
                 continue;
             cut(r.b, r.e);
         }
+    }
+};
+
+class Joiner {
+public:
+    Joiner(const Drawing &target, const ExportJoin &j, const QByteArray &owner, Out &out) : t_(target), j_(j), d_(*j.drawing), owner_(owner), o_(out) {}
+
+    QString layer(int i) const
+    {
+        const QString n = d_.layers[i].name + j_.suffix;
+        const int same = t_.findLayer(n);
+        return same >= 0 ? t_.layers[same].name : n;
+    }
+
+    void run()
+    {
+        const QVector<Prim> &all = d_.prims;
+        for (qsizetype i = 0; i < all.size(); ++i) {
+            const Prim &p = all[i];
+            if (d_.isRemoved(p))
+                continue;
+            if (p.type == Prim::Point) {
+                head("POINT", p, "AcDbPoint");
+                xy(10, map(p.pts[0]));
+            } else if (p.type == Prim::Text) {
+                text(p);
+            } else if (p.leader) {
+                leader(p);
+            } else if (p.hatch) {
+                qsizetype e = i + 1; // all loops of one hatch follow each other
+                while (e < all.size() && e < i + p.fill.size() && all[e].hatch && all[e].fill.isEmpty())
+                    ++e;
+                hatch(i, e);
+                i = e - 1;
+            } else if (p.verts.size() >= 2 && p.bulge.size() == p.verts.size()) {
+                QVector<QPointF> v;
+                for (const Vertex &q : p.verts)
+                    v << q.p();
+                polyline(p, v, p.bulge, p.closed);
+            } else if (p.verts.size() == 2 && p.pts.size() == 2) {
+                head("LINE", p, "AcDbLine");
+                xy(10, map(p.pts[0]));
+                xy(11, map(p.pts[1]));
+            } else if (p.verts.isEmpty() && p.pts.size() >= 4 && p.pts.size() <= 5 && p.pts.first() == p.pts.last()) {
+                head("SOLID", p, "AcDbTrace");
+                const bool four = p.pts.size() == 5;
+                xy(10, map(p.pts[0]));
+                xy(11, map(p.pts[1]));
+                xy(12, map(p.pts[four ? 3 : 2]));
+                xy(13, map(p.pts[2]));
+            } else if (p.pts.size() >= 2) {
+                curve(p);
+            }
+        }
+    }
+
+private:
+    const Drawing &t_;
+    const ExportJoin &j_;
+    const Drawing &d_;
+    QByteArray owner_;
+    Out &o_;
+
+    static QPointF swap(QPointF p, bool on) { return on ? QPointF(p.y(), p.x()) : p; }
+    QPointF fromWorld(QPointF w) const { return swap(j_.convert ? j_.convert(w) : w, j_.targetSwapped); }
+    QPointF map(QPointF p) const { return fromWorld(swap(p, j_.swapped)); }
+    double side() const { return j_.swapped != j_.targetSwapped ? -1 : 1; } // arcs turn the other way in mirrored axes
+
+    void xy(int code, QPointF p) { o_.xyz(code, {p.x(), p.y(), 0}); }
+    void head(const char *type, const Prim &p, const char *sub)
+    {
+        const QString n = layer(p.layer);
+        const int same = t_.findLayer(n);
+        const QRgb own = same >= 0 ? t_.layers[same].color : d_.layers[p.layer].color;
+        o_.head(type, n, owner_, sub, (own & 0xffffff) == (p.color & 0xffffff) ? 256 : nearestAci(p.color));
+    }
+
+    void polyline(const Prim &p, const QVector<QPointF> &v, const QVector<double> &bulge, bool closed)
+    {
+        if (o_.modern) {
+            head("LWPOLYLINE", p, "AcDbPolyline");
+            o_.i(90, int(v.size()));
+            o_.i(70, closed);
+        } else {
+            head("POLYLINE", p, "");
+            o_.i(66, 1);
+            o_.i(70, closed);
+        }
+        for (qsizetype i = 0; i < v.size(); ++i) {
+            const QPointF q = map(v[i]);
+            if (!o_.modern) {
+                o_.g(0, QByteArray("VERTEX"));
+                o_.g(8, o_.text(layer(p.layer)));
+            }
+            o_.g(10, q.x());
+            o_.g(20, q.y());
+            if (bulge.value(i) != 0)
+                o_.g(42, bulge[i] * side());
+        }
+        if (!o_.modern) {
+            o_.g(0, QByteArray("SEQEND"));
+            o_.g(8, o_.text(layer(p.layer)));
+        }
+    }
+
+    // Circles and arcs come back from their short chords
+    void curve(const Prim &p)
+    {
+        const QVector<QPointF> &q = p.pts;
+        const qsizetype n = q.size();
+        const bool full = n > 8 && std::hypot(q[0].x() - q[n - 1].x(), q[0].y() - q[n - 1].y()) < 1e-6;
+        const QPointF a = q[0], b = q[full ? n / 3 : n / 2] - a, c = q[full ? 2 * n / 3 : n - 1] - a;
+        const double det = 2 * (b.x() * c.y() - b.y() * c.x());
+        if (std::abs(det) > 1e-12) {
+            const double bb = QPointF::dotProduct(b, b), cc = QPointF::dotProduct(c, c);
+            const QPointF o((c.y() * bb - b.y() * cc) / det, (b.x() * cc - c.x() * bb) / det);
+            const double rad = std::hypot(o.x(), o.y());
+            const QPointF mid = a + o;
+            if (std::all_of(q.cbegin(), q.cend(), [&](QPointF v) { return std::abs(std::hypot(v.x() - mid.x(), v.y() - mid.y()) - rad) < 1e-5 * (1 + rad); })) {
+                if (full) {
+                    head("CIRCLE", p, "AcDbCircle");
+                    const QPointF m = map(mid), e = map(a) - m;
+                    xy(10, m);
+                    o_.g(40, std::hypot(e.x(), e.y()));
+                    return;
+                }
+                // one bulge per half, so that arcs over 180 degrees work too
+                const auto bulge = [&](QPointF u, QPointF v) {
+                    const QPointF s = u - mid, e = v - mid;
+                    const double turn = std::remainder(std::atan2(e.y(), e.x()) - std::atan2(s.y(), s.x()), 2 * kPi);
+                    return std::tan(turn / 4);
+                };
+                const QPointF h = q[n / 2];
+                polyline(p, {a, h, q[n - 1]}, {bulge(a, h), bulge(h, q[n - 1]), 0}, false);
+                return;
+            }
+        }
+        QVector<QPointF> v = q;
+        if (full)
+            v.removeLast();
+        polyline(p, v, {}, full);
+    }
+
+    void text(const Prim &p)
+    {
+        // rows as they are seen on the screen
+        const QPointF at = swap(p.pts[0], j_.swapped), dir = swap(p.dir, j_.swapped), up(-dir.y(), dir.x());
+        const QStringList rows = p.text.split(u'\n');
+        const double h = p.height, total = h * (1 + 1.67 * double(rows.size() - 1));
+        double y = p.vAlign == 2 ? h : p.vAlign == 1 ? h - total / 2 : h - total;
+        for (const QString &r : rows) {
+            const QPointF base = at - up * y, a = fromWorld(base), b = fromWorld(base + dir * h);
+            y += h * 1.67;
+            if (r.trimmed().isEmpty())
+                continue;
+            head("TEXT", p, "AcDbText");
+            xy(10, a);
+            o_.g(40, h);
+            o_.g(1, o_.text(r));
+            o_.g(50, std::atan2(b.y() - a.y(), b.x() - a.x()) * 180 / kPi);
+            if (p.hAlign) {
+                o_.i(72, p.hAlign);
+                xy(11, a);
+            }
+            if (o_.modern)
+                o_.g(100, QByteArray("AcDbText"));
+        }
+    }
+
+    void leader(const Prim &p)
+    {
+        if (!o_.modern) {
+            polyline(p, p.pts, {}, false);
+            return;
+        }
+        // CAD programs draw no arrow on a very short first part, so a curve starts a little further
+        QVector<QPointF> v{p.pts[0]};
+        const QPointF back = p.arrow.isEmpty() ? QPointF() : (p.arrow[1] + p.arrow[2]) / 2 - p.arrow[0];
+        for (qsizetype i = 1; i < p.pts.size(); ++i)
+            if (const QPointF q = p.pts[i] - p.pts[0]; v.size() > 1 || i + 1 == p.pts.size() || std::hypot(q.x(), q.y()) > 2.01 * std::hypot(back.x(), back.y()))
+                v << p.pts[i];
+        head("LEADER", p, "AcDbLeader");
+        o_.g(3, QByteArray("Standard"));
+        o_.i(71, !p.arrow.isEmpty());
+        o_.i(72, 0);
+        o_.i(73, 3);
+        o_.i(74, 0);
+        o_.i(75, 0);
+        o_.i(76, int(v.size()));
+        for (const QPointF &q : v)
+            xy(10, map(q));
+        if (!p.arrow.isEmpty()) {
+            o_.g(1001, QByteArray("ACAD"));
+            o_.g(1000, QByteArray("DSTYLE"));
+            o_.g(1002, QByteArray("{"));
+            o_.i(1070, 40);
+            o_.g(1040, 1.0);
+            o_.i(1070, 41);
+            o_.g(1040, std::hypot(back.x(), back.y()));
+            o_.g(1002, QByteArray("}"));
+        }
+    }
+
+    void hatch(qsizetype b, qsizetype e)
+    {
+        const auto points = [&](const Prim &p) {
+            QVector<QPointF> v;
+            for (const Vertex &q : p.verts)
+                v << q.p();
+            return v;
+        };
+        if (!o_.modern) {
+            for (qsizetype i = b; i < e; ++i)
+                polyline(d_.prims[i], points(d_.prims[i]), d_.prims[i].bulge, true);
+            return;
+        }
+        head("HATCH", d_.prims[b], "AcDbHatch");
+        xy(10, {0, 0});
+        o_.g(210, 0.0);
+        o_.g(220, 0.0);
+        o_.g(230, 1.0);
+        o_.g(2, QByteArray("SOLID"));
+        o_.i(70, 1);
+        o_.i(71, 0);
+        o_.i(91, int(e - b));
+        for (qsizetype i = b; i < e; ++i) {
+            const Prim &p = d_.prims[i];
+            const QVector<QPointF> v = points(p);
+            const bool arcs = std::any_of(p.bulge.cbegin(), p.bulge.cend(), [](double q) { return q != 0; });
+            o_.i(92, i == b ? 3 : 2); // polyline, the first one outside
+            o_.i(72, arcs);
+            o_.i(73, 1);
+            o_.i(93, int(v.size()));
+            for (qsizetype k = 0; k < v.size(); ++k) {
+                const QPointF q = map(v[k]);
+                o_.g(10, q.x());
+                o_.g(20, q.y());
+                if (arcs)
+                    o_.g(42, p.bulge[k] * side());
+            }
+            o_.i(97, 0);
+        }
+        o_.i(75, 0);
+        o_.i(76, 1);
+        o_.i(98, 0);
     }
 };
 
@@ -390,7 +638,7 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
     const QByteArray eol = nl > 0 && raw[nl - 1] == '\r' ? "\r\n" : "\n";
     Out layers(d, eol, maxHandle + 1);
 
-    const auto addLayer = [&](const QString &name, QRgb color) {
+    const auto addLayer = [&](const QString &name, QRgb color, bool visible = true) {
         layers.g(0, QByteArray("LAYER"));
         if (layers.modern) {
             layers.handle();
@@ -401,7 +649,7 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
         }
         layers.g(2, layers.text(name));
         layers.i(70, 0);
-        layers.i(62, nearestAci(color));
+        layers.i(62, visible ? nearestAci(color) : -nearestAci(color));
         layers.g(6, QByteArray("CONTINUOUS"));
         if (layers.modern)
             for (const auto &[c, v] : layerExtras)
@@ -427,6 +675,17 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
                 known.insert(key);
                 addLayer(x.layer, x.color);
             }
+        if (o.join.drawing) {
+            const Joiner names(d, o.join, {}, layers);
+            for (int i = 0; i < o.join.drawing->layers.size(); ++i) {
+                const Layer &l = o.join.drawing->layers[i];
+                const QString name = names.layer(i);
+                if (l.count && !known.contains(name.toUpper())) {
+                    known.insert(name.toUpper());
+                    addLayer(name, l.color, l.visible);
+                }
+            }
+        }
     }
 
     Out ents(d, eol, layers.next());
@@ -488,6 +747,9 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
         if (ents.modern)
             ents.g(100, QByteArray("AcDbText"));
     }
+
+    if (o.join.drawing)
+        Joiner(d, o.join, modelSpace, ents).run();
 
     QVector<Edit> edits = strip.run();
     editTexts(d, t, o.edits, eol, ents, edits);

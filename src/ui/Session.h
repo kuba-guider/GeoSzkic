@@ -56,6 +56,24 @@ public:
     bool canRedo() const { return !redo_.isEmpty(); }
 
     void load(const QString &path); // throws DxfError
+    // Other drawings shown and saved together with this one
+    struct Part {
+        QString path;
+        bool ownLayers = false; // layers with a name of their own instead of shared ones
+    };
+    const QVector<Part> &parts() const { return parts_; }
+    // What did not fit the drawing after it was replaced
+    struct Lost {
+        QStringList texts;  // changed texts that are not there any more
+        QVector<int> points; // points that no longer lie on anything
+    };
+    // The next three throw DxfError and then change nothing. The work of the user stays.
+    void attach(const Part &p, QString *note = nullptr);
+    void detach(int part);
+    Lost replace(const QString &path);
+    // Changes when the content of the files does
+    QString fingerprint() const;
+    void touch(); // something outside the session, e.g. the sheets, has changed
     void apply(State s);            // undoable change
     void undo();
     void redo();
@@ -101,7 +119,8 @@ public:
     QPointF outCoords(const Vertex &v) const;
 
     QJsonObject toJson() const;
-    void restore(const QJsonObject &o); // throws DxfError
+    // drawing: use this file instead of the one named in the object. Throws DxfError.
+    Lost restore(const QJsonObject &o, const QString &drawing = {});
 
 signals:
     void loaded();
@@ -110,6 +129,7 @@ signals:
 
 private:
     QString path_;
+    QVector<Part> parts_;
     Drawing drawing_;
     State state_;
     QVector<State> undo_, redo_;
@@ -130,6 +150,16 @@ private:
 
     bool ownsLayer(const QString &name) const; // a layer of the original drawing that still exists
     void syncRemoved();
+    // A text that was changed, as it was in the file
+    struct Anchor {
+        TextEdit edit;
+        QString text;
+        QPointF at;
+    };
+    QVector<Anchor> anchors() const;
+    static QMap<int, TextEdit> matchTexts(const Drawing &d, const QVector<Anchor> &a, QStringList *lost);
+    static Drawing build(const QString &path, const QVector<Part> &parts, std::optional<CrsGuess> base, QString *note = nullptr);
+    Lost setDrawing(Drawing d, const QString &path, const QVector<Part> &parts);
     void syncTexts();
     void dropHiddenSelection();
     void syncSelection();

@@ -13,6 +13,8 @@
 #include <QFileInfo>
 #include <QFormLayout>
 #include <QHeaderView>
+#include <QJsonObject>
+#include <QJsonArray>
 #include <QHBoxLayout>
 #include <QItemSelectionModel>
 #include <QKeyEvent>
@@ -141,7 +143,10 @@ MainWindow::MainWindow()
     connect(map_, &MapView::textTurned, this, &MainWindow::turnText);
     connect(map_, &MapView::textRemoved, this, &MainWindow::removeText);
     connect(map_, &MapView::textSized, this, &MainWindow::sizeText);
-    connect(map_, &MapView::sheetsChanged, this, &MainWindow::showSheets);
+    connect(map_, &MapView::sheetsChanged, this, [this] {
+        showSheets();
+        session.touch();
+    });
     connect(map_, &MapView::missed, this, [this] { say(QStringLiteral("Kliknij bliżej załamania linii. Niebieski kwadrat pokazuje, co zostanie wybrane.")); });
     connect(map_, &MapView::cursorAt, this, [this](QPointF w, bool ok) {
         cursor_->setText(ok ? QStringLiteral("X: %1   Y: %2").arg(w.y(), 0, 'f', 2).arg(w.x(), 0, 'f', 2) : QString());
@@ -149,6 +154,7 @@ MainWindow::MainWindow()
     connect(&session, &Session::loaded, this, [this] {
         rows_.clear();
         pointLayer_->setEditText(freeLayerName(session.drawing(), {}, QStringLiteral("PUNKTY")));
+        project_.clear();
         printSettings = {};
         printSettings.footer = QSettings().value(QStringLiteral("print/footer"), false).toBool();
         printSettings.space = std::clamp(QSettings().value(QStringLiteral("print/space"), 0.0).toDouble(), 0.0, 200.0);
@@ -233,6 +239,8 @@ void MainWindow::buildToolbar()
     };
     auto *open = add("open", QStringLiteral("Otwórz DXF"), QStringLiteral("Wczytaj rysunek DXF"), QKeySequence::Open, [this] { askOpen(); }, false);
     auto *save = add("save", QStringLiteral("Zapisz DXF"), QStringLiteral("Zapisz nowy plik: oryginał plus dodane linie i punkty"), QKeySequence::Save, [this] { askSaveDxf(); });
+    auto *project = add("project", QStringLiteral("Zapisz projekt"), QStringLiteral("Zapisz swoją pracę: punkty, numery, teksty, arkusze i widok. Rysunek DXF się nie zmienia."), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), [this] { askSaveProject(); });
+    auto *attach = add("attach", QStringLiteral("Dołącz DXF"), QStringLiteral("Dodaj do rysunku drugi plik, np. kolejną część pomiaru"), {}, [this] { askAttach(); });
     bar->addSeparator();
     actSelect_ = add("select", QStringLiteral("Zaznaczanie"), QStringLiteral("Kliknij linię lub poligon, aby zobaczyć długość. Przeciągnij numer, aby go przestawić, albo tło, aby przesunąć widok."), QKeySequence(Qt::Key_Escape),
                      [this] { setTool(MapView::Select); });
@@ -290,7 +298,17 @@ void MainWindow::buildToolbar()
     connect(exp, &QAction::triggered, this, &MainWindow::askExport);
     needDrawing_ << imp << exp;
     auto *file = menuBar()->addMenu(QStringLiteral("Plik"));
-    file->addActions({open, save, imp, exp, print});
+    actReplace_ = new QAction(QStringLiteral("Podmień rysunek…"), this);
+    connect(actReplace_, &QAction::triggered, this, &MainWindow::askReplace);
+    auto *other = new QAction(QStringLiteral("Zapisz projekt jako…"), this);
+    connect(other, &QAction::triggered, this, [this] { askSaveProject(true); });
+    needDrawing_ << actReplace_ << other;
+    file->addActions({open, save, project, other});
+    file->addSeparator();
+    file->addActions({attach, actReplace_});
+    partsMenu_ = file->addMenu(QStringLiteral("Odłącz DXF"));
+    file->addSeparator();
+    file->addActions({imp, exp, print});
     auto *edit = menuBar()->addMenu(QStringLiteral("Edycja"));
     edit->addActions({actUndo_, actRedo_, find});
     auto *tools = menuBar()->addMenu(QStringLiteral("Narzędzia"));
@@ -1075,6 +1093,7 @@ void MainWindow::sync()
     actUndo_->setEnabled(session.canUndo());
     actRedo_->setEnabled(session.canRedo());
     side_->setEnabled(on);
+    fillParts();
     restore_->setVisible(session.canRestoreVisible());
     crs_->setEnabled(on);
     swap_->setEnabled(on);
@@ -1097,14 +1116,19 @@ void MainWindow::sync()
     filling_ = false;
     showSheets();
     const int sel = int(session.selected().size());
-    const auto points = session.state().points.size(), shown = session.visiblePoints().count(true);
-    pointInfo_->setText(QStringLiteral("Punkty: %1%2%3").arg(points).arg(shown < points ? QStringLiteral(" (widoczne: %1)").arg(shown) : QString()).arg(sel ? QStringLiteral("   Zaznaczone linie: %1").arg(sel) : QString()));
+    const auto total = session.state().points.size(), shown = session.visiblePoints().count(true);
+    pointInfo_->setText(QStringLiteral("Punkty: %1%2%3").arg(total).arg(shown < total ? QStringLiteral(" (widoczne: %1)").arg(shown) : QString()).arg(sel ? QStringLiteral("   Zaznaczone linie: %1").arg(sel) : QString()));
     const auto &lab = map_->labels();
     const auto crowded = std::count_if(lab.cbegin(), lab.cend(), [](const PlacedLabel &l) { return !l.ok; });
     crowdInfo_->setVisible(crowded > 0);
     crowdInfo_->setText(QStringLiteral("Brak miejsca na numery: %1. Są ukryte. Wybierz większą skalę szkicu lub mniejsze numery.").arg(crowded));
     if (on)
-        setWindowTitle(QStringLiteral("%1%2 – geoTools").arg(QFileInfo(session.path()).fileName(), session.modified() ? QStringLiteral(" •") : QString()));
+    {
+        QString name = QFileInfo(project_.isEmpty() ? session.path() : project_).fileName();
+        if (const auto n = session.parts().size())
+            name += QStringLiteral(" + %1 DXF").arg(n);
+        setWindowTitle(name + (session.modified() ? QStringLiteral(" •") : QString()) + QStringLiteral(" – geoTools"));
+    }
 }
 
 void MainWindow::say(const QString &t) { statusBar()->showMessage(t, 6000); }
@@ -1207,8 +1231,8 @@ ExportOptions MainWindow::exportOptions(int *crowded) const
 
 QString MainWindow::exportLayers(const QStringList &layers, const QString &path, QString *note)
 {
-    const QFileInfo src(session.path()), dst(path);
-    if (dst.exists() && src.canonicalFilePath() == dst.canonicalFilePath())
+    const QFileInfo dst(path);
+    if (isSource(path))
         return QStringLiteral("To jest oryginalny rysunek. Wybierz inną nazwę, żeby go nie nadpisać.");
     const auto same = [&](const QString &n) { return layers.contains(n, Qt::CaseInsensitive); };
     int crowded = 0;
@@ -1272,10 +1296,20 @@ void MainWindow::askExportLayers(const QStringList &layers)
         + QFileInfo(p).fileName() + QStringLiteral(". ") + note);
 }
 
+// The drawing itself or one of the attached ones
+bool MainWindow::isSource(const QString &path) const
+{
+    const QString to = QFileInfo(path).canonicalFilePath(); // empty for a new file
+    if (to.isEmpty())
+        return false;
+    return QFileInfo(session.path()).canonicalFilePath() == to
+        || std::any_of(session.parts().cbegin(), session.parts().cend(), [&](const Session::Part &p) { return QFileInfo(p.path).canonicalFilePath() == to; });
+}
+
 QString MainWindow::saveDxf(const QString &path)
 {
-    const QFileInfo src(session.path()), dst(path);
-    if (dst.exists() && src.canonicalFilePath() == dst.canonicalFilePath())
+    const QFileInfo dst(path);
+    if (isSource(path))
         return QStringLiteral("To jest oryginalny rysunek. Wybierz inną nazwę, żeby go nie nadpisać.");
     int crowded = 0;
     const ExportOptions o = exportOptions(&crowded);
@@ -1393,30 +1427,294 @@ void MainWindow::renumber()
 
 bool MainWindow::confirmDiscard()
 {
-    if (!session.modified() || (session.state().points.isEmpty() && session.state().added.isEmpty() && session.state().removed.isEmpty()))
+    const Session::State &st = session.state();
+    const bool empty = st.points.isEmpty() && st.added.isEmpty() && st.removed.isEmpty() && st.notes.isEmpty() && st.edits.isEmpty() && session.parts().isEmpty() && printSettings.sheets.isEmpty();
+    if (!session.modified() || (empty && project_.isEmpty()))
         return true;
-    QMessageBox m(QMessageBox::Question, QStringLiteral("Niezapisane zmiany"), QStringLiteral("Zmiany w rysunku (punkty, linie, usunięte warstwy) nie są zapisane w pliku DXF. Zapisać je?"), QMessageBox::NoButton, this);
-    auto *save = m.addButton(QStringLiteral("Zapisz…"), QMessageBox::AcceptRole);
+    QMessageBox m(QMessageBox::Question, QStringLiteral("Niezapisane zmiany"),
+                  QStringLiteral("Twoja praca nad rysunkiem nie jest zapisana.\n\nProjekt pozwala wrócić do niej później. DXF jest gotowym rysunkiem do przekazania dalej."), QMessageBox::NoButton, this);
+    auto *save = m.addButton(QStringLiteral("Zapisz projekt"), QMessageBox::AcceptRole);
+    auto *dxf = m.addButton(QStringLiteral("Zapisz DXF…"), QMessageBox::AcceptRole);
     auto *drop = m.addButton(QStringLiteral("Nie zapisuj"), QMessageBox::DestructiveRole);
     m.addButton(QStringLiteral("Anuluj"), QMessageBox::RejectRole);
     m.setDefaultButton(save);
     m.exec();
-    return m.clickedButton() == drop || (m.clickedButton() == save && askSaveDxf());
+    return m.clickedButton() == drop || (m.clickedButton() == save && askSaveProject()) || (m.clickedButton() == dxf && askSaveDxf());
+}
+
+static QString projectNextTo(const QString &drawing)
+{
+    const QFileInfo f(drawing);
+    return f.absolutePath() + u'/' + f.completeBaseName() + QStringLiteral(".geotools");
+}
+
+QString MainWindow::saveProject(const QString &path)
+{
+    if (!isProject(path))
+        return QStringLiteral("Plik projektu musi mieć rozszerzenie .geotools.");
+    const QDir dir = QFileInfo(path).absoluteDir();
+    // both ways of finding the drawing: next to the project and where it was
+    const auto place = [&](const QString &p) { return QJsonObject{{"near", dir.relativeFilePath(p)}, {"path", QFileInfo(p).absoluteFilePath()}}; };
+    QJsonObject work = session.toJson();
+    QJsonArray parts;
+    for (const Session::Part &p : session.parts())
+        parts.push_back(place(p.path));
+    const Session::PointStyle &look = session.pointStyle();
+    const QJsonObject o{{"format", "geoTools"}, {"version", 1}, {"drawing", place(session.path())}, {"parts", parts}, {"work", work}, {"print", toJson(printSettings)},
+                        {"look", QJsonObject{{"shape", look.shape}, {"mm", look.mm}, {"color", double(look.color)}, {"withLines", session.hidesWithLines()}}}, {"pointLayer", pointLayer()}};
+    if (const QString e = writeFile(path, QJsonDocument(o).toJson(QJsonDocument::Indented)); !e.isEmpty())
+        return e;
+    project_ = path;
+    session.markSaved();
+    say(QStringLiteral("Zapisano projekt ") + QFileInfo(path).fileName());
+    return {};
+}
+
+static QJsonObject readProject(const QString &path, QString *error)
+{
+    QFile f(path);
+    if (!f.open(QIODevice::ReadOnly)) {
+        *error = QStringLiteral("Nie udało się otworzyć projektu: %1").arg(f.errorString());
+        return {};
+    }
+    const QJsonObject o = QJsonDocument::fromJson(f.readAll()).object();
+    if (o["format"].toString() != QLatin1String("geoTools"))
+        *error = QStringLiteral("To nie jest plik projektu geoTools albo jest uszkodzony.");
+    else if (o["version"].toInt() > 1)
+        *error = QStringLiteral("Ten projekt zapisano w nowszej wersji geoTools. Zaktualizuj program.");
+    return error->isEmpty() ? o : QJsonObject{};
+}
+
+// The file next to the project goes first: both may have been copied to another computer
+static QString locate(const QJsonObject &place, const QString &project)
+{
+    const QString near = QFileInfo(project).absoluteDir().absoluteFilePath(place["near"].toString());
+    for (const QString &p : {QDir::cleanPath(near), place["path"].toString()})
+        if (!p.isEmpty() && QFileInfo(p).isFile())
+            return p;
+    return {};
+}
+
+QString MainWindow::drawingOf(const QString &project) const
+{
+    QString error;
+    const QJsonObject o = readProject(project, &error);
+    return error.isEmpty() ? locate(o["drawing"].toObject(), project) : QString();
+}
+
+QString MainWindow::openProject(const QString &path, const QString &drawing)
+{
+    QString error;
+    const QJsonObject o = readProject(path, &error);
+    if (!error.isEmpty())
+        return error;
+    const QString file = drawing.isEmpty() ? locate(o["drawing"].toObject(), path) : drawing;
+    if (file.isEmpty())
+        return QStringLiteral("Nie znaleziono rysunku tego projektu: ") + o["drawing"]["path"].toString();
+    QJsonObject work = o["work"].toObject();
+    QJsonArray parts = work["parts"].toArray();
+    for (int i = 0; i < parts.size(); ++i) {
+        const QString p = locate(o["parts"][i].toObject(), path);
+        if (p.isEmpty())
+            return QStringLiteral("Nie znaleziono dołączonego rysunku: ") + parts.at(i)["path"].toString();
+        QJsonObject one = parts[i].toObject();
+        one["path"] = p;
+        parts[i] = one;
+    }
+    work["parts"] = parts;
+    Session::Lost lost;
+    QApplication::setOverrideCursor(Qt::WaitCursor);
+    try {
+        lost = session.restore(work, file);
+    } catch (const std::exception &e) {
+        error = QString::fromUtf8(e.what());
+    }
+    QApplication::restoreOverrideCursor();
+    if (!error.isEmpty())
+        return error;
+    const QJsonObject look = o["look"].toObject();
+    session.setPointStyle({std::clamp(look["shape"].toInt(), 0, 2), std::clamp(look["mm"].toDouble(0.1), 0.1, 5.0), QRgb(look["color"].toDouble(double(qRgb(0, 0, 0))))});
+    showPointStyle();
+    withLines_->setChecked(look["withLines"].toBool(true));
+    printSettings = printSettingsFrom(o["print"].toObject());
+    sheetsAt_ = session.sketchScale();
+    if (const QString l = o["pointLayer"].toString(); !l.isEmpty())
+        pointLayer_->setEditText(l);
+    fillLayers();
+    project_ = path;
+    map_->fit();
+    session.markSaved();
+    if (lost.texts.isEmpty() && lost.points.isEmpty())
+        say(QStringLiteral("Wczytano projekt ") + QFileInfo(path).fileName());
+    else
+        tellLost(lost);
+    return {};
+}
+
+QString MainWindow::attachDxf(const QString &path, bool ownLayers)
+{
+    const QString key = QFileInfo(path).canonicalFilePath();
+    if (key == QFileInfo(session.path()).canonicalFilePath() || std::any_of(session.parts().cbegin(), session.parts().cend(), [&](const Session::Part &p) { return QFileInfo(p.path).canonicalFilePath() == key; }))
+        return QStringLiteral("Ten plik jest już w rysunku.");
+    QString note;
+    const auto before = session.drawing().prims.size();
+    try {
+        session.attach({QFileInfo(path).absoluteFilePath(), ownLayers}, &note);
+    } catch (const std::exception &e) {
+        return QString::fromUtf8(e.what());
+    }
+    map_->fit();
+    statusBar()->showMessage(QStringLiteral("Dołączono ") + QFileInfo(path).fileName() + QStringLiteral(", obiekty: %1. ").arg(session.drawing().prims.size() - before) + note, 15000);
+    return {};
+}
+
+QString MainWindow::detachDxf(int part)
+{
+    try {
+        session.detach(part);
+    } catch (const std::exception &e) {
+        return QString::fromUtf8(e.what());
+    }
+    say(QStringLiteral("Odłączono rysunek. Punkty zostały."));
+    return {};
+}
+
+QString MainWindow::replaceDrawing(const QString &path)
+{
+    Session::Lost lost;
+    const QString title = printSettings.title;
+    try {
+        lost = session.replace(QFileInfo(path).absoluteFilePath());
+    } catch (const std::exception &e) {
+        return QString::fromUtf8(e.what());
+    }
+    fillLayers();
+    tellLost(lost);
+    return {};
+}
+
+void MainWindow::tellLost(const Session::Lost &l)
+{
+    if (l.points.isEmpty() && l.texts.isEmpty())
+        return say(QStringLiteral("Rysunek podmieniony. Wszystkie punkty i teksty pasują."));
+    rows_ = l.points; // marked in the table and on the map
+    QItemSelection sel;
+    for (const int r : l.points)
+        sel.select(points.index(r, 0), points.index(r, points.columnCount() - 1));
+    table_->selectionModel()->select(sel, QItemSelectionModel::ClearAndSelect);
+    if (!l.points.isEmpty())
+        table_->scrollTo(points.index(l.points[0], 0));
+    QStringList t;
+    if (!l.points.isEmpty()) {
+        QStringList nr;
+        for (qsizetype i = 0; i < std::min<qsizetype>(l.points.size(), 12); ++i)
+            nr << session.state().points[l.points[i]].nr;
+        t << QStringLiteral("Punkty, które nie leżą już na żadnej linii: %1 (").arg(l.points.size()) + nr.join(QStringLiteral(", ")) + (l.points.size() > 12 ? QStringLiteral("…") : QString()) + QStringLiteral("). Są zaznaczone w tabeli i na rysunku.");
+    }
+    if (!l.texts.isEmpty())
+        t << QStringLiteral("Zmienione teksty, których nie ma w nowym rysunku: ") + l.texts.mid(0, 12).join(QStringLiteral(", ")) + (l.texts.size() > 12 ? QStringLiteral("…") : QString());
+    lostText_ = t.join(QStringLiteral("\n\n"));
+    QTimer::singleShot(0, this, [this] {
+        if (!lostText_.isEmpty() && isVisible() && !quiet)
+            QMessageBox::information(this, QStringLiteral("Nowy rysunek różni się od poprzedniego"), lostText_);
+    });
+    say(t.join(u' '));
+}
+
+void MainWindow::fillParts()
+{
+    partsMenu_->clear();
+    const auto &parts = session.parts();
+    partsMenu_->setEnabled(!parts.isEmpty());
+    for (int i = 0; i < parts.size(); ++i)
+        connect(partsMenu_->addAction(QFileInfo(parts[i].path).fileName()), &QAction::triggered, this, [this, i] {
+            if (const QString e = detachDxf(i); !e.isEmpty())
+                warn(QStringLiteral("Nie udało się odłączyć rysunku"), e);
+        });
+}
+
+bool MainWindow::askSaveProject(bool other)
+{
+    QString p = other ? QString() : project_;
+    if (p.isEmpty()) {
+        p = QFileDialog::getSaveFileName(this, QStringLiteral("Zapisz projekt"), project_.isEmpty() ? projectNextTo(session.path()) : project_, QStringLiteral("Projekt geoTools (*.geotools)"));
+        if (p.isEmpty())
+            return false;
+        if (!isProject(p))
+            p += QStringLiteral(".geotools");
+    }
+    const QString e = saveProject(p);
+    if (!e.isEmpty())
+        warn(QStringLiteral("Nie zapisano projektu"), e);
+    return e.isEmpty();
+}
+
+void MainWindow::askAttach()
+{
+    const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("Dołącz rysunek"), QFileInfo(session.path()).absolutePath(), QStringLiteral("Rysunek DXF (*.dxf *.DXF)"));
+    if (p.isEmpty())
+        return;
+    QMessageBox m(QMessageBox::Question, QStringLiteral("Dołącz DXF"),
+                  QStringLiteral("Co zrobić z warstwami o takich samych nazwach?\n\nPołączone włączasz i wyłączasz razem. Osobne dostaną dopisek, np. „GAZ_2”."), QMessageBox::NoButton, this);
+    auto *shared = m.addButton(QStringLiteral("Połącz"), QMessageBox::AcceptRole);
+    auto *own = m.addButton(QStringLiteral("Osobne"), QMessageBox::AcceptRole);
+    m.addButton(QStringLiteral("Anuluj"), QMessageBox::RejectRole);
+    m.setDefaultButton(shared);
+    m.exec();
+    if (m.clickedButton() != shared && m.clickedButton() != own)
+        return;
+    if (const QString e = attachDxf(p, m.clickedButton() == own); !e.isEmpty())
+        warn(QStringLiteral("Nie udało się dołączyć rysunku"), e);
+}
+
+void MainWindow::askReplace()
+{
+    const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("Podmień rysunek na nowszy"), QFileInfo(session.path()).absolutePath(), QStringLiteral("Rysunek DXF (*.dxf *.DXF)"));
+    if (p.isEmpty())
+        return;
+    if (const QString e = replaceDrawing(p); !e.isEmpty())
+        warn(QStringLiteral("Nie udało się podmienić rysunku"), e);
+}
+
+void MainWindow::openProjectWithPrompt(const QString &path)
+{
+    QString drawing;
+    QString error;
+    readProject(path, &error);
+    if (error.isEmpty() && drawingOf(path).isEmpty()) {
+        QMessageBox::information(this, QStringLiteral("Otwórz projekt"), QStringLiteral("Nie znaleziono rysunku tego projektu. Wskaż plik DXF."));
+        drawing = QFileDialog::getOpenFileName(this, QStringLiteral("Wskaż rysunek projektu"), QFileInfo(path).absolutePath(), QStringLiteral("Rysunek DXF (*.dxf *.DXF)"));
+        if (drawing.isEmpty())
+            return;
+    }
+    if (const QString e = error.isEmpty() ? openProject(path, drawing) : error; !e.isEmpty())
+        warn(QStringLiteral("Nie udało się otworzyć projektu"), e);
 }
 
 void MainWindow::openWithPrompt(const QString &path)
 {
     if (!confirmDiscard())
         return;
+    QSettings().setValue(QStringLiteral("dir"), QFileInfo(path).absolutePath());
+    if (isProject(path))
+        return openProjectWithPrompt(path);
+    if (const QString p = projectNextTo(path); QFileInfo(p).isFile()) {
+        QMessageBox m(QMessageBox::Question, QStringLiteral("Otwórz rysunek"), QStringLiteral("Obok rysunku jest zapisany projekt z Twoją pracą. Wczytać go?"), QMessageBox::NoButton, this);
+        auto *yes = m.addButton(QStringLiteral("Wczytaj projekt"), QMessageBox::AcceptRole);
+        auto *no = m.addButton(QStringLiteral("Tylko rysunek"), QMessageBox::RejectRole);
+        m.setDefaultButton(yes);
+        m.setEscapeButton(no);
+        m.exec();
+        if (m.clickedButton() == yes)
+            return openProjectWithPrompt(p);
+    }
     if (const QString e = openFile(path); !e.isEmpty())
         warn(QStringLiteral("Nie udało się otworzyć pliku"), e);
-    else
-        QSettings().setValue(QStringLiteral("dir"), QFileInfo(path).absolutePath());
 }
 
 void MainWindow::askOpen()
 {
-    const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("Otwórz rysunek"), QSettings().value(QStringLiteral("dir")).toString(), QStringLiteral("Rysunek DXF (*.dxf *.DXF)"));
+    const QString p = QFileDialog::getOpenFileName(this, QStringLiteral("Otwórz rysunek lub projekt"), QSettings().value(QStringLiteral("dir")).toString(), QStringLiteral("Rysunek DXF lub projekt (*.dxf *.DXF *.geotools)"));
     if (!p.isEmpty())
         openWithPrompt(p);
 }
@@ -1654,7 +1952,7 @@ static bool isPointFile(const QString &p) { return p.endsWith(QLatin1String(".tx
 static QString droppedFile(const QMimeData *m)
 {
     for (const QUrl &u : m->urls())
-        if (u.isLocalFile() && (u.toLocalFile().endsWith(QLatin1String(".dxf"), Qt::CaseInsensitive) || isPointFile(u.toLocalFile())))
+        if (u.isLocalFile() && (u.toLocalFile().endsWith(QLatin1String(".dxf"), Qt::CaseInsensitive) || MainWindow::isProject(u.toLocalFile()) || isPointFile(u.toLocalFile())))
             return u.toLocalFile();
     return {};
 }

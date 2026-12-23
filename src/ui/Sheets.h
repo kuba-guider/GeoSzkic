@@ -1,4 +1,5 @@
 #pragma once
+#include <QJsonObject>
 #include <QPageSize>
 #include <QPointF>
 #include <QRectF>
@@ -27,6 +28,9 @@ struct PrintSettings {
     // Settings of a single sheet
     PrintSettings at(int i) const;
 };
+
+QJsonObject toJson(const PrintSettings &o);
+PrintSettings printSettingsFrom(const QJsonObject &o);
 
 // Sheet geometry in millimetres.
 struct Sheet {
