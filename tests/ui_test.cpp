@@ -33,7 +33,7 @@ private slots:
         // settings of their own, in a folder that goes away after the run
         QSettings::setDefaultFormat(QSettings::IniFormat);
         QSettings::setPath(QSettings::IniFormat, QSettings::UserScope, dir_.path());
-        QCoreApplication::setOrganizationName(QStringLiteral("geoTools tests"));
+        QCoreApplication::setOrganizationName(QStringLiteral("GeoSzkic tests"));
         QSettings().clear();
     }
     void cleanup() { QSettings().clear(); }
@@ -562,7 +562,7 @@ private slots:
             const auto n = w.session.drawing().prims.size();
             const QString e = w.attachDxf(part, false);
             qInfo("part: %s, %lld + %lld objects, %lld ms, %s", qPrintable(e), (long long)n, (long long)(w.session.drawing().prims.size() - n), t1.restart(), qPrintable(w.statusBar()->currentMessage()));
-            const QString p = dir_.filePath("big.geotools");
+            const QString p = dir_.filePath("big.geoszkic");
             QCOMPARE(w.saveProject(p), QString());
             const QJsonObject was = w.session.toJson();
             QCOMPARE(w.openProject(p), QString());
@@ -1578,7 +1578,7 @@ private slots:
     void projectFile()
     {
         QTemporaryDir box;
-        const QString dxf = box.filePath("rysunek.dxf"), other = box.filePath("czesc 2.dxf"), file = box.filePath("praca.geotools");
+        const QString dxf = box.filePath("rysunek.dxf"), other = box.filePath("czesc 2.dxf"), file = box.filePath("praca.geoszkic");
         QVERIFY(QFile::copy(QStringLiteral(TEST_DATA "/../../examples/przylacze_energetyczne.dxf"), dxf));
         QVERIFY(QFile::copy(data("szczecinek_pl2000_strefa6.dxf"), other));
         const auto same = [](const Session &a, const Session &b) {
@@ -1639,20 +1639,29 @@ private slots:
         const auto &la = map(v)->labels(), &lb = map(w)->labels();
         for (int i = 0; i < la.size(); ++i)
             QCOMPARE(la[i].box, lb[i].box);
-        QVERIFY(v.windowTitle().contains(QStringLiteral("praca.geotools + 1 DXF")));
+        QVERIFY(v.windowTitle().contains(QStringLiteral("praca.geoszkic + 1 DXF")));
         QTest::qWait(50);
         shot(v, "22_project.png");
 
         // the whole folder on another computer
         QTemporaryDir away;
-        for (const char *f : {"rysunek.dxf", "czesc 2.dxf", "praca.geotools"})
+        for (const char *f : {"rysunek.dxf", "czesc 2.dxf", "praca.geoszkic"})
             QVERIFY(QFile::copy(box.filePath(QLatin1String(f)), away.filePath(QLatin1String(f))));
-        QCOMPARE(QFileInfo(v.drawingOf(away.filePath("praca.geotools"))).canonicalFilePath(), QFileInfo(away.filePath("rysunek.dxf")).canonicalFilePath());
-        QCOMPARE(v.openProject(away.filePath("praca.geotools")), QString());
+        QCOMPARE(QFileInfo(v.drawingOf(away.filePath("praca.geoszkic"))).canonicalFilePath(), QFileInfo(away.filePath("rysunek.dxf")).canonicalFilePath());
+        QCOMPARE(v.openProject(away.filePath("praca.geoszkic")), QString());
         QVERIFY(same(v.session, w.session));
+        // a project from before the program was renamed
+        {
+            QFile o(away.filePath("praca.geoszkic")), n(away.filePath("dawna.geotools"));
+            QVERIFY(o.open(QIODevice::ReadOnly) && n.open(QIODevice::WriteOnly));
+            n.write(o.readAll().replace("\"GeoSzkic\"", "\"geoTools\""));
+            n.close();
+            QCOMPARE(v.openProject(n.fileName()), QString());
+            QVERIFY(same(v.session, w.session));
+        }
         // the drawing is missing, or the file is not a project: nothing changes
         QVERIFY(QFile::remove(away.filePath("czesc 2.dxf")) && QFile::remove(box.filePath("czesc 2.dxf")));
-        QVERIFY(v.openProject(away.filePath("praca.geotools")).contains(QStringLiteral("czesc 2.dxf")));
+        QVERIFY(v.openProject(away.filePath("praca.geoszkic")).contains(QStringLiteral("czesc 2.dxf")));
         QVERIFY(!v.openProject(dxf).isEmpty());
         QVERIFY(same(v.session, w.session));
         w.session.markSaved();
@@ -1662,7 +1671,7 @@ private slots:
     void newerDrawing()
     {
         QTemporaryDir box;
-        const QString dxf = box.filePath("a.dxf"), newer = box.filePath("b.dxf"), file = box.filePath("a.geotools");
+        const QString dxf = box.filePath("a.dxf"), newer = box.filePath("b.dxf"), file = box.filePath("a.geoszkic");
         QVERIFY(QFile::copy(QStringLiteral(TEST_DATA "/../../examples/przylacze_energetyczne.dxf"), dxf));
         MainWindow w;
         w.quiet = true;

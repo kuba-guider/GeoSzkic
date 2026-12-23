@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(geoTools VERSION 0.3.0 LANGUAGES CXX)
+project(GeoSzkic VERSION 0.3.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -7,7 +7,7 @@ set(CMAKE_AUTOMOC ON)
 if(NOT CMAKE_BUILD_TYPE)
   set(CMAKE_BUILD_TYPE Release)
 endif()
-option(GEOTOOLS_SANITIZE "Detect memory errors (for tests)" OFF)
+option(GEOSZKIC_SANITIZE "Detect memory errors (for tests)" OFF)
 
 find_package(Qt6 REQUIRED COMPONENTS Core Gui Widgets PrintSupport Test)
 find_package(PROJ CONFIG REQUIRED)
@@ -18,7 +18,7 @@ if(MSVC)
 else()
   add_compile_options(-Wall -Wextra)
 endif()
-if(GEOTOOLS_SANITIZE)
+if(GEOSZKIC_SANITIZE)
   add_compile_options(-fsanitize=address,undefined -fno-omit-frame-pointer)
   add_link_options(-fsanitize=address,undefined)
 endif()
@@ -62,9 +62,15 @@ qt_add_resources(geoui icons PREFIX /icons BASE src/ui/icons FILES
 target_include_directories(geoui PUBLIC src/ui)
 target_link_libraries(geoui PUBLIC geocore Qt6::Widgets Qt6::PrintSupport)
 
-add_executable(geoTools MACOSX_BUNDLE WIN32 src/main.cpp)
-target_link_libraries(geoTools PRIVATE geoui)
-set_target_properties(geoTools PROPERTIES
+add_executable(GeoSzkic MACOSX_BUNDLE WIN32 src/main.cpp)
+target_link_libraries(GeoSzkic PRIVATE geoui)
+if(WIN32)
+  target_sources(GeoSzkic PRIVATE packaging/windows.rc)
+elseif(APPLE)
+  target_sources(GeoSzkic PRIVATE packaging/icon/GeoSzkic.icns)
+  set_source_files_properties(packaging/icon/GeoSzkic.icns PROPERTIES MACOSX_PACKAGE_LOCATION Resources)
+endif()
+set_target_properties(GeoSzkic PROPERTIES
   MACOSX_BUNDLE_INFO_PLIST ${CMAKE_SOURCE_DIR}/packaging/Info.plist.in)
 
 enable_testing()

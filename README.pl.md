@@ -1,8 +1,10 @@
-# geoTools
+# GeoSzkic
+
+<img src="packaging/icon/icon.png" width="96" alt="GeoSzkic">
 
 [English](README.md) | **Polski**
 
-Natywny program dla geodetów do pracy z rysunkami DXF. Pokazuje rysunek, rozbija poligony na linie, obsługuje punkty pomiarowe i rozmieszcza ich numery na szkicu tak, żeby nie wchodziły na linie, a potem drukuje w skali. Służy do drobnych prac, dla których nie warto uruchamiać pełnego programu GIS.
+Natywny program dla geodetów do pracy z rysunkami DXF. Pokazuje rysunek, rozbija poligony na linie, obsługuje punkty pomiarowe i rozmieszcza ich numery na szkicu tak, żeby nie wchodziły na linie, a potem drukuje w skali. Służy do drobnych prac, dla których nie warto uruchamiać pełnego programu GIS. Do wersji 0.2.0 nazywał się geoTools.
 
 | | |
 |---|---|
@@ -24,7 +26,7 @@ Natywny program dla geodetów do pracy z rysunkami DXF. Pokazuje rysunek, rozbij
 - **Długość zaznaczonej linii** od początku do końca, także złożonej z kilku kawałków na jednej warstwie, albo suma odcinków między klikniętymi punktami A, B, C…; w metrach ze współrzędnych pliku
 - **Teksty**: własne można wstawiać, przesuwać i obracać; teksty z rysunku też można przesunąć, obrócić, powiększyć, zmienić lub usunąć oraz pokazać większe albo mniejsze
 - **Arkusze** ustawiane ręcznie na rysunku, dowolna liczba drukowana razem; na dole można zostawić puste miejsce na tabelkę
-- **Projekty** (`.geotools`): punkty, numery, teksty, arkusze i widok zapisują się bez ruszania DXF; rysunek można podmienić na nowszy, a program wskaże, co przestało pasować
+- **Projekty** (`.geoszkic`): punkty, numery, teksty, arkusze i widok zapisują się bez ruszania DXF; rysunek można podmienić na nowszy, a program wskaże, co przestało pasować
 - **Kilka rysunków**: można dołączyć drugi DXF, także z innego układu, i zapisać je razem
 - **Wydruk i PDF** od A4 do A0 w dowolnej skali, z opcjonalną ramką, tabelką i wykazem współrzędnych
 - **Układy współrzędnych**: PL-2000 strefy 5–8 i PL-1992, rozpoznawane automatycznie
@@ -34,7 +36,7 @@ Natywny program dla geodetów do pracy z rysunkami DXF. Pokazuje rysunek, rozbij
 
 ### Windows
 
-Uruchom `geoTools-Setup.exe`. Program instaluje się dla bieżącego użytkownika, bez uprawnień administratora, i pojawia się w „Otwórz za pomocą” dla plików `.dxf`. Instalator nie jest podpisany, więc Windows może pokazać ostrzeżenie: wybierz **Więcej informacji → Uruchom mimo to**. Najnowszą wersję opiekunowie projektu znajdą na [stronie Actions](https://github.com/kuba-guider/GeoTools/actions/workflows/windows.yml), jako artefakt `geoTools-Setup`.
+Uruchom `GeoSzkic-Setup.exe`. Program instaluje się dla bieżącego użytkownika, bez uprawnień administratora, i pojawia się w „Otwórz za pomocą” dla plików `.dxf`. Instalator nie jest podpisany, więc Windows może pokazać ostrzeżenie: wybierz **Więcej informacji → Uruchom mimo to**. Najnowszą wersję opiekunowie projektu znajdą na [stronie Actions](https://github.com/kuba-guider/GeoSzkic/actions/workflows/windows.yml), jako artefakt `GeoSzkic-Setup`.
 
 ### macOS
 
@@ -47,7 +49,7 @@ brew install qtbase proj cmake ninja
 ```
 
 ```bash
-open dist/geoTools.app
+open dist/GeoSzkic.app
 ```
 
 Na próbę otwórz `examples/przylacze_energetyczne.dxf` i wczytaj `examples/punkty_pomiar.txt`: to zmyślone przyłącze energetyczne z 20 punktami pomiaru w PL-2000, strefa 6.
@@ -188,20 +190,20 @@ ctest --test-dir build --output-on-failure
 Do szukania błędów pamięci służy wersja z AddressSanitizer i UBSan:
 
 ```bash
-cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGEOTOOLS_SANITIZE=ON
+cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug -DGEOSZKIC_SANITIZE=ON
 ```
 
 `roundtrip wejscie.dxf wyjscie.dxf` zamienia wszystkie poligony na linie, dodaje każde załamanie jako punkt i zapisuje wynik. Przydaje się do sprawdzania plików inną biblioteką DXF.
 
 ### Pakowanie na Windows
 
-`packaging/build-windows.ps1` buduje program kompilatorem MSVC, uruchamia testy i tworzy `dist\geoTools-Setup.exe` w Inno Setup. Potrzebuje Visual Studio 2022 z C++, Qt 6 dla MSVC w `PATH`, vcpkg i Inno Setup 6. PROJ pochodzi z vcpkg, bez obsługi sieci i TIFF.
+`packaging/build-windows.ps1` buduje program kompilatorem MSVC, uruchamia testy i tworzy `dist\GeoSzkic-Setup.exe` w Inno Setup. Potrzebuje Visual Studio 2022 z C++, Qt 6 dla MSVC w `PATH`, vcpkg i Inno Setup 6. PROJ pochodzi z vcpkg, bez obsługi sieci i TIFF.
 
 Workflow `.github/workflows/windows.yml` na GitHubie uruchamia ten sam skrypt dla `main`, `windows-build` i pull requestów. Potem po cichu instaluje program, otwiera przykładowy rysunek, sprawdza, czy żadna biblioteka nie jest ładowana spoza folderu instalacji, i odinstalowuje go. Wypchnięcie tagu, np. `v0.1.0`, publikuje też instalator na stronie Releases.
 
 ### Pakowanie na macOS
 
-`packaging/build-mac.sh [wynik.app]` buduje wersję release, dołącza Qt i PROJ przez `macdeployqt`, poprawia pozostałe ścieżki do bibliotek Homebrew i nadaje podpis ad hoc. Domyślny wynik to `dist/geoTools.app`.
+`packaging/build-mac.sh [wynik.app]` buduje wersję release, dołącza Qt i PROJ przez `macdeployqt`, poprawia pozostałe ścieżki do bibliotek Homebrew i nadaje podpis ad hoc. Domyślny wynik to `dist/GeoSzkic.app`.
 
 Program wymaga Maca z procesorem Apple i systemu nie starszego niż ten, dla którego zbudowano biblioteki Homebrew (obecnie macOS 26). Obsługa starszych systemów wymaga zbudowania z oficjalnymi pakietami Qt. Bez podpisu Apple Developer macOS ostrzega przy otwieraniu programu na innym Macu.
 
@@ -216,7 +218,7 @@ Komentarze w kodzie są po angielsku, a teksty interfejsu po polsku.
 
 ### Kopie robocze
 
-Niezapisana praca trafia sekundę po każdej zmianie dokumentu do `~/Library/Application Support/geoTools/geoTools/kopia-<pid>.json` (w Windows `%APPDATA%\geoTools\geoTools`), a przy zwykłym zamknięciu plik jest usuwany. Plik blokady rozdziela kopie kilku uruchomionych programów.
+Niezapisana praca trafia sekundę po każdej zmianie dokumentu do `~/Library/Application Support/GeoSzkic/GeoSzkic/kopia-<pid>.json` (w Windows `%APPDATA%\GeoSzkic\GeoSzkic`), a przy zwykłym zamknięciu plik jest usuwany. Plik blokady rozdziela kopie kilku uruchomionych programów.
 
 ## Ograniczenia
 
