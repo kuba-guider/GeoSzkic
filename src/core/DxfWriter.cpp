@@ -85,8 +85,10 @@ struct Edit {
 // Finds the byte ranges of entities and layer records to leave out.
 class Stripper {
 public:
-    Stripper(const Drawing &d, const QVector<DxfToken> &t, const ExportOptions &o) : d_(d), t_(t), only_(o.onlyLayer.toUpper())
+    Stripper(const Drawing &d, const QVector<DxfToken> &t, const ExportOptions &o) : d_(d), t_(t)
     {
+        for (const QString &n : o.onlyLayers)
+            only_.insert(n.toUpper());
         for (const QString &n : o.removeLayers)
             remove_.insert(n.toUpper());
         // Layers that the appended objects need
@@ -108,8 +110,7 @@ public:
 private:
     const Drawing &d_;
     const QVector<DxfToken> &t_;
-    QString only_;
-    QSet<QString> remove_, used_;
+    QSet<QString> only_, remove_, used_;
     QVector<Edit> edits_;
 
     QByteArray val(qsizetype i) const { return tokenValue(d_.raw, t_[i]); }
@@ -157,7 +158,7 @@ private:
                     layer = name(k);
                     break;
                 }
-            const bool drop = remove_.contains(layer) || (!inBlocks && !only_.isEmpty() && layer != only_);
+            const bool drop = remove_.contains(layer) || (!inBlocks && !only_.isEmpty() && !only_.contains(layer));
             if (drop)
                 cut(i, end);
             // Attributes of a kept insert can still sit on a removed layer
@@ -208,7 +209,7 @@ private:
             }
         }
         for (const Rec &r : recs) {
-            const bool wanted = only_.isEmpty() ? !remove_.contains(r.name) : r.name == only_;
+            const bool wanted = only_.isEmpty() ? !remove_.contains(r.name) : only_.contains(r.name);
             if (wanted || r.name == QLatin1String("0") || r.name == QLatin1String("DEFPOINTS") || used_.contains(r.name) || handles.contains(r.handle))
                 continue;
             cut(r.b, r.e);
@@ -314,7 +315,7 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
             const QString &name = p.layer.isEmpty() ? o.pointLayer : p.layer;
             if (const QString key = name.toUpper(); !known.contains(key)) {
                 known.insert(key);
-                addLayer(name, qRgb(255, 0, 0));
+                addLayer(name, o.pointColor);
             }
         }
     }
@@ -361,9 +362,11 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
         if (ents.modern)
             ents.g(100, QByteArray("AcDbText"));
         if (l && l->leader) {
-            ents.head("LINE", layer, modelSpace, "AcDbLine");
-            ents.xyz(10, {l->a.x(), l->a.y(), p.v.z});
-            ents.xyz(11, {l->b.x(), l->b.y(), p.v.z});
+            for (const auto &[from, to] : {std::pair(l->a, l->b), std::pair(l->b, l->c)}) {
+                ents.head("LINE", layer, modelSpace, "AcDbLine");
+                ents.xyz(10, {from.x(), from.y(), p.v.z});
+                ents.xyz(11, {to.x(), to.y(), p.v.z});
+            }
         }
     }
 

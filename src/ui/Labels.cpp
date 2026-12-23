@@ -16,7 +16,7 @@ int fitScale(QSizeF m, QSizeF mm)
     return int(std::ceil(std::max(m.width() / mm.width(), m.height() / mm.height()) / 10)) * 10000;
 }
 
-LabelSize labelSize(int scale, double mm) { return {mm * scale / 1000, 0.7 * scale / 1000}; }
+LabelSize labelSize(const Session &s, int scale, double mm) { return {mm * scale / 1000, s.pointStyle().mm / 2 * scale / 1000}; }
 
 namespace {
 
@@ -85,8 +85,8 @@ private:
 
 class Layout {
 public:
-    Layout(const Session &s, int scale, double mm, bool file) : s_(s), file_(file), z_(labelSize(scale, mm)), margin_(std::max(0.18 * z_.height, 0.3 * scale / 1000)),
-          grid_(std::max(z_.height * 4, 1e-3), s.state().points.isEmpty() ? QPointF() : at(s.state().points[0].v.p())) {}
+    Layout(const Session &s, int scale, double mm, bool file) : s_(s), file_(file), z_(labelSize(s, scale, mm)), margin_(std::max(0.18 * z_.height, std::clamp(0.25 * mm, 0.12, 0.3) * scale / 1000)),
+          grid_(std::max({z_.height * 4, 0.002 * scale, 1e-3}), s.state().points.isEmpty() ? QPointF() : at(s.state().points[0].v.p())) {}
 
     QVector<PlacedLabel> run()
     {
@@ -241,8 +241,18 @@ private:
         const QPointF d = l.to - p;
         const double len = std::hypot(d.x(), d.y());
         l.leader = len > z_.marker + z_.height * 1.1;
-        l.from = len > 0 ? p + d * (z_.marker / len) : p;
-        return !l.leader || leaderFree({l.from, l.to, 0});
+        l.from = p;
+        if (!l.leader)
+            return true;
+        const double y = l.box.top() - std::min(z_.height * 0.15, margin_ * 0.6); // within the free margin
+        const bool left = p.x() < center.x();
+        l.to = {left ? l.box.left() : l.box.right(), y};
+        l.end = {left ? l.box.right() : l.box.left(), y};
+        const QPointF e = l.to - p;
+        const double n = std::hypot(e.x(), e.y());
+        l.from = n > 0 ? p + e * (z_.marker / n) : p;
+        const Seg s{l.from, l.to, 0};
+        return !hits(l.box, s, 0) && leaderFree(s); // never through its own text either
     }
 
     PlacedLabel place(const SurveyPoint &sp)
@@ -265,8 +275,9 @@ private:
                     found = tryAt(want + QPointF(std::cos(2 * M_PI * i / n), std::sin(2 * M_PI * i / n)) * r, p, l);
             }
         } else {
-            // Growing rings around the point, starting at the upper right
-            for (int k = 0; !found && k <= 90 && work_ < kMaxWork; ++k) {
+            // Growing rings around the point, starting at the upper right. A leader longer than
+            // about 15 text heights makes a dense sketch unreadable, so the search ends there.
+            for (int k = 0; !found && k <= 26 && work_ < kMaxWork; ++k) {
                 const double r = z_.marker + margin_ * 1.1 + h * 0.3 * k * (1 + k / 30.0);
                 const int n = 24 + (k / 4) * 8;
                 for (int i = 0; !found && i < n; ++i) {
@@ -290,7 +301,9 @@ private:
         });
         if (l.leader) {
             const Seg s{l.from, l.to, 0};
-            grid_.cellsOf(s, 0, [&](Grid::Key k) { leaders_[k].push_back(s); });
+            const Seg under{l.to, l.end, 0};
+            for (const Seg &g : {s, under})
+                grid_.cellsOf(g, 0, [&](Grid::Key k) { leaders_[k].push_back(g); });
         }
         return l;
     }

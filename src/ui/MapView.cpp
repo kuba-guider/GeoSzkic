@@ -16,6 +16,8 @@ MapView::MapView(Session *s, QWidget *parent) : QWidget(parent), s_(s)
     setFocusPolicy(Qt::ClickFocus);
     const auto forget = [this] { // the lines have changed
         resetMeasure();
+        found_.reset();
+        marked_.clear();
         linesOk_ = false;
         net_.reset();
     };
@@ -100,21 +102,22 @@ void MapView::selectAt(QPointF at)
     tellSelection();
 }
 
-QString MapView::selectLayer(const QString &name)
+QString MapView::selectLayers(const QStringList &names)
 {
     // Lines inside blocks are symbols (hydrants, valves...) and hatches are fillings, not a
     // part of the network, unless the layer has nothing else.
     QVector<WholeLine> own, symbols;
     for (const WholeLine &l : lines()) {
-        if (l.layer.compare(name, Qt::CaseInsensitive) != 0)
+        if (!names.contains(l.layer, Qt::CaseInsensitive))
             continue;
         const bool block = std::any_of(l.prims.cbegin(), l.prims.cend(), [&](int i) { return s_->drawing().prims[i].via >= 0 || s_->drawing().prims[i].hatch; });
         (block ? symbols : own).push_back(l);
     }
     if (own.isEmpty() && symbols.isEmpty())
-        return QStringLiteral("Na warstwie „") + name + QStringLiteral("” nie ma linii.");
+        return names.size() == 1 ? QStringLiteral("Na warstwie „") + names[0] + QStringLiteral("” nie ma linii.") : QStringLiteral("Na tych warstwach nie ma linii.");
     const qsizetype skipped = own.isEmpty() ? 0 : symbols.size();
-    s_->setLayerVisible(name, true);
+    for (const QString &n : names)
+        s_->setLayerVisible(n, true);
     s_->setSelection(own.isEmpty() ? symbols : own);
     tellSelection(skipped ? QStringLiteral("Pominięte symbole i wypełnienia: %1").arg(skipped) : QString());
     return {};
@@ -355,11 +358,11 @@ void MapView::paintEvent(QPaintEvent *)
         QPainter q(&cache_);
         q.setRenderHint(QPainter::Antialiasing, s_->drawing().prims.size() < 50'000);
         RenderStyle st;
-        const LabelSize z = labelSize(s_->sketchScale(), s_->labelMm());
+        const LabelSize z = labelSize(*s_, s_->sketchScale(), s_->labelMm());
         st.labels = &labels();
         st.labelHeight = z.height;
         st.hideLabel = drag_ ? grabbed_ : -1;
-        st.point = std::max(2.0, z.marker * v_.scale);
+        st.point = std::max(1.3, z.marker * v_.scale);
         renderDrawing(q, *s_, v_, st);
         drawMeasure(q);
         dirty_ = false;
@@ -368,13 +371,39 @@ void MapView::paintEvent(QPaintEvent *)
     if (grabbed_ >= 0 && drag_) {
         const PlacedLabel &l = labels_[grabbed_];
         const QPointF c = v_.toWorld(last_) + grabOffset_;
-        const double h = labelSize(s_->sketchScale(), s_->labelMm()).height;
+        const double h = labelSize(*s_, s_->sketchScale(), s_->labelMm()).height;
         p.setRenderHint(QPainter::Antialiasing);
         const QColor blue(0, 110, 255);
         p.setPen(QPen(blue, 1, Qt::DashLine));
         p.drawLine(v_.toScreen(s_->toWorld(s_->state().points[grabbed_].v.p())), v_.toScreen(c));
         p.setPen(blue);
         drawCadText(p, v_.toScreen({c.x() - l.box.width() / 2, c.y() - l.box.height() / 2 + l.descent}), s_->state().points[grabbed_].nr, h * v_.scale, 0, 0, 0);
+    }
+    const QColor mark(255, 140, 0);
+    const QVector<bool> visible = marked_.isEmpty() ? QVector<bool>() : s_->visiblePoints();
+    p.setRenderHint(QPainter::Antialiasing);
+    for (const int i : std::as_const(marked_)) {
+        if (i >= visible.size() || !visible[i])
+            continue;
+        const QPointF c = v_.toScreen(s_->toWorld(s_->state().points[i].v.p()));
+        if (!rect().adjusted(-20, -20, 20, 20).contains(c.toPoint()))
+            continue;
+        const double r = std::max(2.0, labelSize(*s_, s_->sketchScale(), s_->labelMm()).marker * v_.scale) + 5;
+        p.setPen(QPen(mark, 3));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(c, r, r);
+        if (i < labels_.size() && labels_[i].ok && labels_[i].shown && !(drag_ && i == grabbed_) && labels_[i].box.height() * v_.scale > 5) {
+            p.setPen(QPen(mark, 1.5));
+            p.drawRoundedRect(QRectF(v_.toScreen(labels_[i].box.topLeft()), v_.toScreen(labels_[i].box.bottomRight())).normalized().adjusted(-3, -3, 3, 3), 3, 3);
+        }
+    }
+    if (found_) {
+        QPolygonF f;
+        for (const QPointF &q : found_->frame)
+            f << v_.toScreen(q);
+        p.setPen(QPen(mark, 3, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(QColor(255, 140, 0, 40));
+        p.drawPolygon(f);
     }
     if (snap_) {
         p.setRenderHint(QPainter::Antialiasing);
@@ -443,8 +472,10 @@ void MapView::mouseReleaseEvent(QMouseEvent *e)
         emit labelDropped(moved, s_->toFile(v_.toWorld(e->position()) + grabOffset_ - p));
         return redraw();
     }
-    if (clicked >= 0) // just clicking a label selects nothing
+    if (clicked >= 0) {
+        emit pointPicked(clicked);
         return;
+    }
     if (!click)
         return;
     if (mode_ == Measure) {
@@ -454,7 +485,10 @@ void MapView::mouseReleaseEvent(QMouseEvent *e)
             emit vertexClicked(*v);
         else
             emit missed();
+    } else if (const int i = pointAt(e->position()); i >= 0) {
+        emit pointPicked(i);
     } else {
+        emit pointPicked(-1);
         selectAt(e->position());
     }
 }
@@ -494,7 +528,7 @@ const QVector<PlacedLabel> &MapView::labels()
 
 int MapView::labelAt(QPointF at) const
 {
-    if (labelsVersion_ != s_->layoutVersion() || labelSize(s_->sketchScale(), s_->labelMm()).height * v_.scale <= 2.5)
+    if (labelsVersion_ != s_->layoutVersion() || labelSize(*s_, s_->sketchScale(), s_->labelMm()).height * v_.scale <= 2.5)
         return -1;
     const QPointF w = v_.toWorld(at);
     const double m = 3 / v_.scale;
@@ -517,4 +551,96 @@ void MapView::contextMenuEvent(QContextMenuEvent *e)
     QMenu m(this);
     connect(m.addAction(QStringLiteral("Ułóż numer automatycznie")), &QAction::triggered, this, [this, i] { emit labelReset(i); });
     m.exec(e->globalPos());
+}
+
+int MapView::pointAt(QPointF at) const
+{
+    const double tol = std::max(2.0, labelSize(*s_, s_->sketchScale(), s_->labelMm()).marker * v_.scale) + 4;
+    const QVector<bool> visible = s_->visiblePoints();
+    double best = tol;
+    int r = -1;
+    for (int i = 0; i < visible.size(); ++i) {
+        const QPointF d = v_.toScreen(s_->toWorld(s_->state().points[i].v.p())) - at;
+        if (const double q = std::hypot(d.x(), d.y()); visible[i] && q < best) {
+            best = q;
+            r = i;
+        }
+    }
+    return r;
+}
+
+void MapView::setMarked(const QVector<int> &points, bool bringIntoView)
+{
+    marked_ = points;
+    if (bringIntoView && points.size() == 1 && points[0] < s_->state().points.size()) {
+        const QPointF w = s_->toWorld(s_->state().points[points[0]].v.p());
+        if (!rect().adjusted(20, 20, -20, -20).contains(v_.toScreen(w).toPoint())) {
+            v_.center = w;
+            redraw();
+        }
+    }
+    update();
+}
+
+QVector<MapView::Found> MapView::find(const QString &words, int *hidden) const
+{
+    const QString want = words.simplified();
+    if (hidden)
+        *hidden = 0;
+    if (want.isEmpty())
+        return {};
+    // 0 the same text, 1 begins with the words, 2 contains them
+    const auto rank = [&](const QString &text) {
+        const QString t = text.simplified();
+        return t.compare(want, Qt::CaseInsensitive) == 0 ? 0 : t.startsWith(want, Qt::CaseInsensitive) ? 1 : t.contains(want, Qt::CaseInsensitive) ? 2 : -1;
+    };
+    QVector<Found> r[3];
+    const auto put = [&](int k, bool visible, const Found &f) {
+        if (visible)
+            r[k].push_back(f);
+        else if (hidden)
+            ++*hidden;
+    };
+    const auto &points = s_->state().points;
+    const QVector<bool> shown = s_->visiblePoints();
+    const LabelSize z = labelSize(*s_, s_->sketchScale(), s_->labelMm());
+    for (int i = 0; i < points.size(); ++i)
+        if (const int k = rank(points[i].nr); k >= 0) {
+            QRectF b(s_->toWorld(points[i].v.p()) - QPointF(z.marker, z.marker), QSizeF(z.marker, z.marker) * 2);
+            if (i < labels_.size() && labels_[i].ok)
+                b = b.united(labels_[i].box);
+            put(k, shown[i], {QPolygonF(b.adjusted(-z.height * 0.3, -z.height * 0.3, z.height * 0.3, z.height * 0.3)), z.height});
+        }
+    const Drawing &d = s_->drawing();
+    for (const Prim &p : d.prims) {
+        if (p.type != Prim::Text || d.isRemoved(p))
+            continue;
+        const int k = rank(p.text);
+        if (k < 0)
+            continue;
+        const QStringList rows = p.text.split(u'\n');
+        const double h = p.height, full = h * (1 + 1.67 * double(rows.size() - 1)), m = h * 0.4;
+        double w = 0;
+        for (const QString &l : rows)
+            w = std::max(w, cadTextWidth(l, h));
+        const QPointF dir = s_->toWorld(p.dir), up(-dir.y(), dir.x()), at = s_->toWorld(p.pts[0]);
+        const double x = p.hAlign == 1 ? -w / 2 : p.hAlign == 2 ? -w : 0, y = p.vAlign == 2 ? -full : p.vAlign == 1 ? -full / 2 : 0;
+        QPolygonF frame;
+        for (const QPointF &c : {QPointF(x - m, y - m), QPointF(x + w + m, y - m), QPointF(x + w + m, y + full + m), QPointF(x - m, y + full + m)})
+            frame << at + dir * c.x() + up * c.y();
+        put(k, d.isShown(p), {frame, h});
+    }
+    return r[0] + r[1] + r[2];
+}
+
+void MapView::showFound(const std::optional<Found> &f)
+{
+    found_ = f;
+    if (f) {
+        v_.center = f->frame.boundingRect().center();
+        if (f->height > 0 && (f->height * v_.scale < 14 || f->height * v_.scale > 60)) // readable size
+            v_.scale = std::clamp(20 / f->height, 1e-5, 1e5);
+        redraw();
+    }
+    update();
 }

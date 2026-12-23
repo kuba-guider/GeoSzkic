@@ -127,14 +127,14 @@ void renderDrawing(QPainter &p, const Session &s, const ViewBox &v, const Render
         }
     }
 
-    const QColor red(196, 24, 46);
+    const QColor ink(s.pointStyle().color);
     int shown = 0;
     const QVector<bool> visible = s.visiblePoints();
     for (qsizetype i = 0; i < visible.size(); ++i) {
         const QPointF w = s.toWorld(s.state().points[i].v.p());
         shown += visible[i] && w.x() >= x0 && w.x() <= x1 && w.y() >= y0 && w.y() <= y1;
     }
-    const bool labels = st.labels && shown <= st.maxLabels && st.labelHeight * v.scale > 2.5;
+    const bool labels = st.labels && shown <= st.maxLabels && st.labelHeight * v.scale > st.minLabel;
     for (qsizetype i = 0; i < s.state().points.size(); ++i) {
         if (!visible[i])
             continue;
@@ -142,17 +142,31 @@ void renderDrawing(QPainter &p, const Session &s, const ViewBox &v, const Render
         const QPointF w = s.toWorld(q.v.p());
         if (labels && i != st.hideLabel && i < st.labels->size() && (*st.labels)[i].ok && (*st.labels)[i].shown) {
             const PlacedLabel &l = (*st.labels)[i];
-            p.setPen(QPen(red, st.line * 0.8));
+            p.setPen(QPen(ink, std::min(st.line * 0.8, st.labelHeight * v.scale * 0.15))); // thin next to small numbers
             if (l.leader)
-                p.drawLine(v.toScreen(l.from), v.toScreen(l.to));
-            p.setPen(red);
+                p.drawPolyline(QPolygonF{v.toScreen(l.from), v.toScreen(l.to), v.toScreen(l.end)});
+            p.setPen(ink);
             drawCadText(p, v.toScreen({l.box.left(), l.box.top() + l.descent}), q.nr, st.labelHeight * v.scale, 0, 0, 0);
         }
         if (w.x() < x0 || w.x() > x1 || w.y() < y0 || w.y() > y1)
             continue;
         const QPointF c = v.toScreen(w);
-        p.setPen(QPen(red, st.line * 1.3));
-        p.setBrush(Qt::white);
-        p.drawEllipse(c, st.point, st.point);
+        const double r = st.point, pen = std::min(st.line * 1.3, r * 0.6); // a thick line would fill a small sign
+        switch (s.pointStyle().shape) {
+        case Session::PointStyle::Dot:
+            p.setPen(Qt::NoPen);
+            p.setBrush(ink);
+            p.drawEllipse(c, r, r);
+            break;
+        case Session::PointStyle::Cross:
+            p.setPen(QPen(ink, pen));
+            p.drawLine(c - QPointF(r, r), c + QPointF(r, r));
+            p.drawLine(c - QPointF(r, -r), c + QPointF(r, -r));
+            break;
+        default:
+            p.setPen(QPen(ink, pen));
+            p.setBrush(Qt::white);
+            p.drawEllipse(c, r, r);
+        }
     }
 }

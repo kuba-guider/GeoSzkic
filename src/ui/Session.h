@@ -5,6 +5,7 @@
 #include <QJsonObject>
 #include <QObject>
 #include <QSet>
+#include <optional>
 
 // Working state: the loaded drawing and everything the user has added to it.
 class Session : public QObject {
@@ -30,6 +31,16 @@ public:
     int sketchScale() const { return scale_; }
     double labelMm() const { return labelMm_; }
     void setSketch(int scale, double labelMm);
+    // How survey points look on the screen and on paper
+    struct PointStyle {
+        enum Shape { Circle, Dot, Cross };
+        static constexpr double defaultMm(int shape) { return shape == Dot ? 0.1 : 0.6; }
+        int shape = Dot;
+        double mm = defaultMm(Dot); // width on paper
+        QRgb color = qRgb(0, 0, 0);
+    };
+    const PointStyle &pointStyle() const { return pointStyle_; }
+    void setPointStyle(const PointStyle &p);
     // Changes whenever the labels need a new layout
     int layoutVersion() const { return version_; }
     bool modified() const { return modified_; }
@@ -47,8 +58,26 @@ public:
     bool layerVisible(const QString &name) const;
     void setLayerVisible(const QString &name, bool on);
     void setAllVisible(bool on);
-    void deleteLayer(const QString &name); // undoable
-    QVector<bool> visiblePoints() const;   // one entry per point
+    void deleteLayers(const QStringList &names); // undoable, one step
+    void deleteLayer(const QString &name) { deleteLayers({name}); }
+    // Hides all other layers except those that hold only points; restoreVisible() brings back what was visible before.
+    void showOnly(const QStringList &names);
+    bool canRestoreVisible() const { return before_.has_value(); }
+    void restoreVisible();
+    struct LayerInfo {
+        QString name;
+        QRgb color = 0;
+        bool added = false; // not in the original drawing
+        int objects = 0, points = 0;
+        QString label() const;
+    };
+    QVector<LayerInfo> layerList() const; // everything the user can see, in alphabetical order
+    // One entry per point. A point is hidden with its own layer and, if hidesWithLines(),
+    // also when it lies on lines or symbols and all their layers are hidden. After showOnly()
+    // points that lie on nothing are hidden too, unless a layer of points was chosen.
+    QVector<bool> visiblePoints() const;
+    bool hidesWithLines() const { return withLines_; }
+    void setHidesWithLines(bool on);
     void toggleSelected(const WholeLine &line);
     void setSelection(QVector<WholeLine> lines);
     void clearSelection();
@@ -76,13 +105,18 @@ private:
     Drawing drawing_;
     State state_;
     QVector<State> undo_, redo_;
+    bool withLines_ = true;
+    bool onlyPoints_ = false; // showOnly() was used for a layer of points
+    mutable std::optional<QVector<QVector<int>>> touching_; // see layersAtPoints()
     QVector<WholeLine> selected_;
     QSet<int> selectedPrims_;
     Crs crs_ = Crs::Local, outCrs_ = Crs::Local;
     QSet<QString> hidden_; // hidden new layers, upper case
     bool swapped_ = false, modified_ = false;
     int scale_ = 500, version_ = 0;
-    double labelMm_ = 2.0;
+    double labelMm_ = 0.5;
+    PointStyle pointStyle_;
+    std::optional<QSet<QString>> before_; // hidden layers before showOnly(), upper case
 
     bool ownsLayer(const QString &name) const; // a layer of the original drawing that still exists
     void syncRemoved();

@@ -17,6 +17,7 @@ class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
 class QListWidget;
+class QPushButton;
 class QSpinBox;
 class QTableView;
 
@@ -31,9 +32,15 @@ public:
     QString makeLines(const QString &layer, const LinesOptions &o);
     QString saveDxf(const QString &path);
     // Saves one layer to its own DXF. note: what could not be included.
-    QString exportLayer(const QString &layer, const QString &path, QString *note = nullptr);
-    void deleteLayer(const QString &layer);
-    void selectLayer(const QString &name);
+    QString exportLayer(const QString &layer, const QString &path, QString *note = nullptr) { return exportLayers({layer}, path, note); }
+    QString exportLayers(const QStringList &layers, const QString &path, QString *note = nullptr);
+    void deleteLayers(const QStringList &layers);
+    void deleteLayer(const QString &layer) { deleteLayers({layer}); }
+    void selectLayers(const QStringList &names);
+    void selectLayer(const QString &name) { selectLayers({name}); }
+    void showOnlyLayers(const QStringList &names);
+    // Ctrl+F: shows the place with the text; step moves between the places found
+    void search(const QString &words, int step = 0);
     QString exportPoints(const QString &path) const;
     struct ImportOptions {
         Crs crs = Crs::Local;
@@ -59,6 +66,7 @@ public:
 
 protected:
     void changeEvent(QEvent *) override;
+    bool eventFilter(QObject *, QEvent *) override;
     void closeEvent(QCloseEvent *) override;
     void dragEnterEvent(QDragEnterEvent *) override;
     void dropEvent(QDropEvent *) override;
@@ -70,7 +78,16 @@ private:
     QLineEdit *prefix_;
     QSpinBox *start_;
     QComboBox *crs_, *outCrs_, *decimals_, *scale_, *pointLayer_;
-    QCheckBox *swap_;
+    QCheckBox *swap_, *withLines_;
+    QComboBox *shape_, *color_;
+    QDoubleSpinBox *shapeMm_;
+    QPushButton *restore_;
+    QWidget *searchBar_;
+    QLineEdit *searchText_;
+    QLabel *searchInfo_;
+    QVector<MapView::Found> found_;
+    int foundHidden_ = 0, foundAt_ = 0;
+    QString foundFor_, searchedText_;
     QDoubleSpinBox *labelMm_;
     QLabel *cursor_, *pointInfo_, *crowdInfo_;
     QAction *actSelect_, *actPoints_, *actUndo_, *actRedo_;
@@ -79,7 +96,9 @@ private:
     QWidget *side_;
     QTimer autosave_;
     std::unique_ptr<QLockFile> lock_;
-    bool filling_ = false;
+    bool filling_ = false, picking_ = false;
+    QVector<int> rows_; // points marked in the table
+    int rowCount_ = 0;
     QString selectionText_; // length of the selected lines
 
     void buildToolbar();
@@ -88,10 +107,15 @@ private:
     QWidget *buildPoints();
     void buildStatus();
     void fillLayers();
+    QStringList selectedLayers() const;
     void fillPointLayers();
     void showLayer(const QString &name);
     void layerMenu(const QPoint &at);
-    void askExportLayer(const QString &layer);
+    void askExportLayers(const QStringList &layers);
+    QWidget *buildSearch();
+    void closeSearch();
+    void setPointStyle();
+    void showPointStyle();
     ExportOptions exportOptions(int *crowded) const;
     QVector<int> selectedRows() const;
     bool pointLayerOk();

@@ -15,10 +15,12 @@ A native desktop tool for surveyors working with DXF drawings. It previews a dra
 
 ## Features
 
-- **Preview** with per-layer visibility; right-click a layer to get the total length of its lines, delete it or export it to its own DXF
+- **Preview** with per-layer visibility; right-click a layer to get the total length of its lines, show only that layer, delete it or export it; several layers can go to one DXF
+- **Hiding a layer**, e.g. one cable, also hides the points that lie on it
+- **Search** (Ctrl+F) for texts of the drawing and point numbers
 - **Polygons to lines** on a new layer, with shared sides output once and arcs kept as arcs
 - **Points** snapped to vertices or imported from TXT/CSV, saved on a layer you choose
-- **Point numbers** that avoid lines, texts, points and each other, and can be dragged
+- **Point numbers** that avoid lines, texts, points and each other, and can be dragged; a number placed further away stands on a line joined to its point. The point sign (circle, dot or x), its size and colour can be chosen
 - **Length of the selected line** from beginning to end, also when it is built from several pieces on one layer, or along the line through the clicked points A, B, C…; in metres from the file coordinates
 - **Print and PDF** from A4 to A0 at any scale, with an optional frame, title block and coordinate list
 - **Coordinate systems**: PL-2000 zones 5–8 and PL-1992, detected automatically

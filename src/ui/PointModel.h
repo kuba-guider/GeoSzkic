@@ -12,6 +12,7 @@ public:
     // Cells of one row as text: number, X (north), Y (east), optionally H
     QStringList row(int i) const;
     QStringList header() const;
+    QVector<int> visibleRows() const; // points on the sketch, for the printed list
 
     int rowCount(const QModelIndex &p = {}) const override;
     int columnCount(const QModelIndex &p = {}) const override;

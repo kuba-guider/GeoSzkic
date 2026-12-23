@@ -43,6 +43,16 @@ QStringList PointModel::row(int i) const
     return r;
 }
 
+QVector<int> PointModel::visibleRows() const
+{
+    QVector<int> r;
+    const QVector<bool> visible = s_->visiblePoints();
+    for (int i = 0; i < visible.size(); ++i)
+        if (visible[i])
+            r << i;
+    return r;
+}
+
 int PointModel::rowCount(const QModelIndex &p) const { return p.isValid() ? 0 : int(s_->state().points.size()); }
 int PointModel::columnCount(const QModelIndex &p) const { return p.isValid() ? 0 : heights_ ? 5 : 4; }
 

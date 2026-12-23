@@ -6,7 +6,7 @@ struct ExportLabel {
     QPointF at;
     double width = 0;
     bool leader = false;
-    QPointF a, b;
+    QPointF a, b, c; // point - near end of the line under the text - its far end
 };
 
 struct ExportOptions {
@@ -14,8 +14,9 @@ struct ExportOptions {
     QVector<SurveyPoint> points;
     QString pointLayer = QStringLiteral("PUNKTY"); // for points without a layer of their own
     QStringList removeLayers; // leave out everything on these layers
-    QString onlyLayer;        // if set, keep only objects placed directly on this layer
+    QStringList onlyLayers;   // if set, keep only objects placed directly on these layers
     double textHeight = 1.0;
+    QRgb pointColor = qRgb(255, 0, 0); // new layers made for points
     QVector<ExportLabel> labels; // empty, or one per point
 };
 

@@ -24,6 +24,7 @@ struct RenderStyle {
     double labelHeight = 1;  // label height [m]
     int hideLabel = -1;      // label currently being dragged
     double minText = 3.5;   // smaller texts are not drawn
+    double minLabel = 2.5;  // smaller point numbers are not drawn
     int maxLabels = 2000;   // with more visible points the labels would be unreadable
     bool selection = true;
 };

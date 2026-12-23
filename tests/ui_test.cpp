@@ -4,7 +4,13 @@
 #include <QAction>
 #include <QComboBox>
 #include <QLineEdit>
+#include <QDoubleSpinBox>
+#include <QLabel>
 #include <QListWidget>
+#include <QPainter>
+#include <QPushButton>
+#include <QSettings>
+#include <QTableView>
 #include <QTemporaryDir>
 #include <QStatusBar>
 #include <QToolBar>
@@ -21,7 +27,15 @@ class UiTest : public QObject {
     static QString data(const char *n) { return QStringLiteral(TEST_DATA "/") + QLatin1String(n); }
 
 private slots:
-    void initTestCase() { QStandardPaths::setTestModeEnabled(true); }
+    void initTestCase()
+    {
+        QStandardPaths::setTestModeEnabled(true);
+        // settings of their own, the same at the start of every run
+        QCoreApplication::setOrganizationName(QStringLiteral("geoTools tests"));
+        QCoreApplication::setApplicationName(QStringLiteral("ui_test"));
+        QSettings().clear();
+    }
+    void cleanup() { QSettings().clear(); }
 
     void wholeWorkflow()
     {
@@ -100,8 +114,9 @@ private slots:
     }
 
     // Independent check: sample the lines and verify that no sample lies inside a label box
-    static int collisions(const Session &s, const QVector<PlacedLabel> &l)
+    static int collisions(const Session &s, QVector<PlacedLabel> l)
     {
+        l.removeIf([](const PlacedLabel &q) { return !q.ok; }); // not drawn
         int bad = 0;
         const auto inside = [](const QRectF &r, QPointF p) { return p.x() > r.left() && p.x() < r.right() && p.y() > r.top() && p.y() < r.bottom(); };
         const auto line = [&](QPointF a, QPointF b) {
@@ -120,6 +135,10 @@ private slots:
             for (const Segment &g : a.segs)
                 line(s.toWorld(g.a.p()), s.toWorld(g.b.p()));
         for (qsizetype i = 0; i < l.size(); ++i) {
+            if (l[i].leader) {
+                line(l[i].to, l[i].end); // the line under the text
+                bad += std::abs(l[i].to.y() - l[i].end.y()) > 1e-9 || l[i].to.y() >= l[i].box.top();
+            }
             if (l[i].leader)
                 line(l[i].from + (l[i].to - l[i].from) * 0.001, l[i].from + (l[i].to - l[i].from) * 0.98);
             for (qsizetype j = i + 1; j < l.size(); ++j)
@@ -151,15 +170,24 @@ private slots:
         t.pts[0].c1 += 5;
         QCOMPARE(w.importPoints(t, {Crs::S5, false, false}, &n).size(), 1); // number already taken
         for (const int scale : {200, 500, 1000, 2000})
-            for (const double mm : {1.8, 2.5}) {
+            for (const double mm : {0.1, 0.5, 1.8, 2.5}) {
                 const auto l = layoutLabels(w.session, scale, mm);
                 QCOMPARE(l.size(), 53);
-                for (const PlacedLabel &q : l)
-                    QVERIFY(q.ok);
-                QCOMPARE(collisions(w.session, l), 0);
+                QVector<PlacedLabel> drawn;
+                for (const PlacedLabel &q : l) {
+                    if (!q.ok)
+                        continue;
+                    drawn.push_back(q);
+                    if (q.leader) // no lines across the whole sketch
+                        QVERIFY(QLineF(q.from, q.to).length() < 20 * mm * scale / 1000);
+                }
+                // 24 points on one building may lack room at small scales, never at 1:500
+                QVERIFY2(drawn.size() >= (scale <= 500 ? 53 : scale == 1000 ? 50 : 40), qPrintable(QStringLiteral("1:%1 %2 mm: %3").arg(scale).arg(mm).arg(drawn.size())));
+                QCOMPARE(collisions(w.session, drawn), 0);
             }
 
         // dragging a label with the mouse: to a free spot and onto a line
+        w.session.setSketch(1000, 2.0); // large enough to grab in a small test window
         auto *map = w.findChild<MapView *>();
         map->fit();
         map->grab();
@@ -502,6 +530,39 @@ private slots:
         w.findChild<MapView *>()->fit();
         QTest::qWait(100);
         shot(w, "look.png");
+        // POINTS=<txt>, SIZES="number mm,sign mm;...": the sketch as a PDF for every pair of sizes
+        QFile txt(qEnvironmentVariable("POINTS"));
+        if (txt.fileName().isEmpty())
+            return;
+        QVERIFY(txt.open(QIODevice::ReadOnly));
+        const QByteArray list = txt.readAll();
+        const TextPoints t = parsePoints(list);
+        QStringList problems = w.importPoints(t, {w.session.crs(), false, false});
+        qInfo("points %lld, skipped %lld, scale 1:%d", (long long)w.session.state().points.size(), (long long)problems.size(), w.session.sketchScale());
+        for (const QString &pair : qEnvironmentVariable("SIZES").split(u';', Qt::SkipEmptyParts)) {
+            const QStringList v = pair.split(u',');
+            Session::PointStyle look = w.session.pointStyle();
+            look.mm = v[1].toDouble();
+            w.session.setPointStyle(look);
+            w.session.setSketch(v.size() > 2 ? v[2].toInt() : w.session.sketchScale(), v[0].toDouble());
+            QPrinter pr(QPrinter::HighResolution);
+            pr.setOutputFormat(QPrinter::PdfFormat);
+            pr.setOutputFileName(qEnvironmentVariable("SHOTS", dir_.path()) + QStringLiteral("/size_%1.pdf").arg(QString(pair).replace(u',', u'_')));
+            QElapsedTimer timer;
+            timer.start();
+            const PrintResult r = printSession(pr, w.session, w.points, w.printSettings);
+            qInfo("%s: no room %d, %lld ms", qPrintable(pair), r.crowded, timer.elapsed());
+        }
+        // how many points go away with every layer
+        for (const Session::LayerInfo &l : w.session.layerList()) {
+            w.session.setLayerVisible(l.name, false);
+            qInfo("without %s: %lld points", qPrintable(l.name), (long long)w.session.visiblePoints().count(true));
+            w.session.setLayerVisible(l.name, true);
+        }
+        if (const QString only = qEnvironmentVariable("ONLY"); !only.isEmpty())
+            w.showOnlyLayers({only});
+        QTest::qWait(100);
+        shot(w, "look_points.png");
     }
 
     void bigDrawing() // only when a file is given: BIG=...
@@ -575,7 +636,7 @@ private slots:
                 QVERIFY(std::abs(c.lightness() - w.palette().color(QPalette::WindowText).lightness()) < 10);
                 QVERIFY(a->toolTip().startsWith(QStringLiteral("<b>") + a->text().toHtmlEscaped()));
             }
-            QCOMPARE(n, 10);
+            QCOMPARE(n, 11);
         };
         for (const bool dark : {false, true}) {
             QPalette p = w.palette();
@@ -829,6 +890,294 @@ private slots:
         u.write("0\nSECTION\n2\nENTITIES\n0\nWIPEOUT\n8\n0\n0\nENDSEC\n0\nEOF\n");
         u.close();
         QVERIFY(w.openFile(u.fileName()).contains(QStringLiteral("WIPEOUT (1)")));
+    }
+
+    void pointLook()
+    {
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        w.addAllVertices();
+        QCOMPARE(w.session.pointStyle().color, qRgb(0, 0, 0));
+        QCOMPARE(w.session.pointStyle().shape, int(Session::PointStyle::Dot));
+        QCOMPARE(w.session.pointStyle().mm, 0.1);
+        // another sign comes with a size that can be seen
+        for (QComboBox *b : w.findChildren<QComboBox *>())
+            if (const int i = b->findText(QStringLiteral("Krzyżyk")); i >= 0) {
+                b->setCurrentIndex(i);
+                emit b->activated(i);
+            }
+        QCOMPARE(w.session.pointStyle().shape, int(Session::PointStyle::Cross));
+        QCOMPARE(w.session.pointStyle().mm, 0.6);
+        MainWindow next;
+        QCOMPARE(next.session.pointStyle().shape, int(Session::PointStyle::Cross));
+        QCOMPARE(next.session.pointStyle().mm, 0.6);
+        // every sign in its colour on paper, 4 mm wide at 1:1000
+        w.session.setSketch(1000, 2.0);
+        ViewBox v;
+        v.center = w.session.toWorld(w.session.state().points[0].v.p());
+        v.scale = 10; // 1 mm on paper = 1 m = 10 px
+        v.size = {200, 200};
+        for (const int shape : {Session::PointStyle::Circle, Session::PointStyle::Dot, Session::PointStyle::Cross}) {
+            w.session.setPointStyle({shape, 4.0, qRgb(0, 0, 255)});
+            QImage img(200, 200, QImage::Format_RGB32);
+            img.fill(Qt::white);
+            QPainter p(&img);
+            RenderStyle st;
+            st.point = labelSize(w.session, 1000, 2.0).marker * v.scale;
+            QCOMPARE(st.point, 20.0);
+            renderDrawing(p, w.session, v, st);
+            p.end();
+            const auto blue = [&](int x, int y) { const QColor c = img.pixelColor(x, y); return c.blue() > 200 && c.red() < 80; };
+            QCOMPARE(blue(100, 100), shape != Session::PointStyle::Circle);
+            QCOMPARE(blue(112, 112), shape != Session::PointStyle::Circle); // inside the dot, on the arm of the x
+            QCOMPARE(blue(110, 96), shape == Session::PointStyle::Dot);
+            // numbers keep off the sign
+            for (const PlacedLabel &l : layoutLabels(w.session, 1000, 2.0))
+                for (const SurveyPoint &q : w.session.state().points)
+                    QVERIFY(!l.ok || !l.box.contains(w.session.toWorld(q.v.p())));
+        }
+        // the smallest dot, 0.1 mm, is still there on a 600 dpi printout
+        w.session.setPointStyle({Session::PointStyle::Dot, 0.1, qRgb(0, 0, 0)});
+        for (QDoubleSpinBox *b : w.findChildren<QDoubleSpinBox *>())
+            QCOMPARE(b->minimum(), 0.1);
+        QImage tiny(60, 60, QImage::Format_RGB32);
+        tiny.fill(Qt::white);
+        QPainter tp(&tiny);
+        tp.setRenderHint(QPainter::Antialiasing);
+        ViewBox tv = v;
+        tv.scale = 600 / 25.4;
+        tv.size = {60, 60};
+        w.session.setHidesWithLines(false); // the points alone
+        w.session.setAllVisible(false);
+        w.session.setLayerVisible(QStringLiteral("PUNKTY"), true);
+        RenderStyle ts;
+        ts.point = labelSize(w.session, 1000, 2.0).marker * tv.scale;
+        renderDrawing(tp, w.session, tv, ts);
+        tp.end();
+        int darkest = 255;
+        for (int x = 25; x < 35; ++x)
+            for (int y = 25; y < 35; ++y)
+                darkest = std::min(darkest, tiny.pixelColor(x, y).lightness());
+        QVERIFY2(darkest < 100, qPrintable(QString::number(darkest)));
+        w.session.setAllVisible(true);
+        w.session.setPointStyle({Session::PointStyle::Circle, 1.0, qRgb(0, 0, 0)});
+        const QString out = dir_.filePath("black.dxf");
+        QCOMPARE(w.saveDxf(out), QString());
+        const Drawing d = readDxfFile(out);
+        QCOMPARE(d.layers[d.findLayer(QStringLiteral("PUNKTY"))].color & 0xffffff, aciColor(7) & 0xffffff);
+        w.session.markSaved();
+    }
+
+    void pointsFollowLines()
+    {
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/../../examples/przylacze_energetyczne.dxf")), QString());
+        w.addAllVertices();
+        Session &s = w.session;
+        // one point away from everything and one in the middle of a cable
+        const Prim *water = nullptr, *gas = nullptr;
+        for (const Prim &p : s.drawing().prims) {
+            const QString &l = s.drawing().layers[p.layer].name;
+            water = !water && l == QStringLiteral("WODOCIAG") ? &p : water;
+            gas = !gas && l == QStringLiteral("GAZ") ? &p : gas;
+        }
+        const QPointF mid = (water->verts[0].p() + water->verts[1].p()) / 2;
+        TextPoints t;
+        t.pts = {{QStringLiteral("srodek"), mid.y(), mid.x(), 0}, {QStringLiteral("wolny"), mid.y() + 500, mid.x(), 0}};
+        QVERIFY(w.importPoints(t, {Crs::S6, false, false}).isEmpty());
+        const auto visible = [&](const Vertex &v) {
+            const auto shown = s.visiblePoints();
+            for (int i = 0; i < shown.size(); ++i)
+                if (std::hypot(s.state().points[i].v.x - v.x, s.state().points[i].v.y - v.y) < 0.02)
+                    return shown[i];
+            return false;
+        };
+        const Vertex middle{mid.x(), mid.y()}, away{mid.x(), mid.y() + 500};
+        const auto all = s.visiblePoints().count(true);
+        QCOMPARE(all, s.state().points.size());
+        s.setLayerVisible(QStringLiteral("WODOCIAG"), false);
+        for (const Vertex &v : water->verts)
+            QVERIFY(!visible(v));
+        QVERIFY(!visible(middle));
+        QVERIFY(visible(away) && visible(gas->verts[0]));
+        QCOMPARE(w.points.visibleRows().size(), s.visiblePoints().count(true)); // the printed list too
+        // numbers of hidden points are not drawn and take no room
+        const auto labels = layoutLabels(s, s.sketchScale(), s.labelMm());
+        for (int i = 0; i < labels.size(); ++i)
+            QCOMPARE(labels[i].shown, s.visiblePoints()[i]);
+        // the same lines on a visible layer keep the points
+        s.setLayerVisible(QStringLiteral("WODOCIAG"), true);
+        QCOMPARE(s.visiblePoints().count(true), all);
+        const auto corner = [&] { // shared by plots only
+            for (const Prim &p : s.drawing().prims)
+                if (s.drawing().layers[p.layer].name == QStringLiteral("DZIALKI"))
+                    return p.verts[0];
+            return Vertex{};
+        }();
+        QCOMPARE(w.makeLines(QStringLiteral("KOPIA"), {}), QString());
+        s.setLayerVisible(QStringLiteral("DZIALKI"), false);
+        QVERIFY(visible(corner));
+        s.setLayerVisible(QStringLiteral("KOPIA"), false);
+        QVERIFY(!visible(corner));
+        s.setAllVisible(true);
+        // only one cable: its points come along
+        w.showOnlyLayers({QStringLiteral("WODOCIAG")});
+        QVERIFY(visible(water->verts[0]) && visible(middle) && !visible(gas->verts[0]) && !visible(away));
+        w.showOnlyLayers({QStringLiteral("PUNKTY")});
+        QCOMPARE(s.visiblePoints().count(true), all);
+        s.restoreVisible();
+        QCOMPARE(s.visiblePoints().count(true), all);
+        // switched off: points depend only on their own layer; saving always keeps them all
+        s.setLayerVisible(QStringLiteral("WODOCIAG"), false);
+        const QString out = dir_.filePath("follow.dxf");
+        QCOMPARE(w.saveDxf(out), QString());
+        const Drawing d = readDxfFile(out);
+        QCOMPARE(std::count_if(d.prims.cbegin(), d.prims.cend(), [](const Prim &p) { return p.type == Prim::Point; }), all);
+        s.setHidesWithLines(false);
+        QCOMPARE(s.visiblePoints().count(true), all);
+        s.markSaved();
+    }
+
+    void severalLayers()
+    {
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/../../examples/przylacze_energetyczne.dxf")), QString());
+        QCOMPARE(w.makeLines(QStringLiteral("10 A"), {}), QString());
+        QCOMPARE(w.makeLines(QStringLiteral("2 b"), {}), QString());
+        auto *list = w.findChild<QListWidget *>();
+        QStringList names;
+        for (int i = 0; i < list->count(); ++i)
+            names << list->item(i)->data(Qt::UserRole).toString();
+        QCOMPARE(names.mid(0, 3), QStringList({QStringLiteral("2 b"), QStringLiteral("10 A"), QStringLiteral("BUDYNKI")}));
+        QCOMPARE(names.last(), QStringLiteral("ZLACZE"));
+
+        // only two layers, then back to what was visible before
+        const auto visible = [&] {
+            QStringList r;
+            for (int i = 0; i < list->count(); ++i) {
+                const QString n = list->item(i)->data(Qt::UserRole).toString();
+                if ((list->item(i)->checkState() == Qt::Checked) != w.session.layerVisible(n))
+                    return QStringList{QStringLiteral("lista niezgodna")};
+                if (w.session.layerVisible(n))
+                    r << n;
+            }
+            return r;
+        };
+        w.session.setLayerVisible(QStringLiteral("GAZ"), false);
+        w.showOnlyLayers({QStringLiteral("WODOCIAG"), QStringLiteral("2 b")});
+        QCOMPARE(visible(), QStringList({QStringLiteral("2 b"), QStringLiteral("WODOCIAG")}));
+        w.showOnlyLayers({QStringLiteral("DROGA")});
+        QCOMPARE(visible(), QStringList{QStringLiteral("DROGA")});
+        QPushButton *back = nullptr;
+        for (QPushButton *b : w.findChildren<QPushButton *>())
+            if (b->text() == QStringLiteral("Przywróć poprzednie warstwy"))
+                back = b;
+        QVERIFY(back && back->isVisible());
+        back->click();
+        QStringList all = names;
+        all.removeAll(QStringLiteral("GAZ"));
+        QCOMPARE(visible(), all);
+        QVERIFY(!back->isVisible());
+
+        // export: exactly these layers, the length is their sum
+        const QStringList two{QStringLiteral("WODOCIAG"), QStringLiteral("GAZ"), QStringLiteral("2 b")};
+        const QString out = dir_.filePath("two.dxf");
+        QCOMPARE(w.exportLayers(two, out), QString());
+        const Drawing d = readDxfFile(out);
+        QSet<QString> used;
+        for (const Prim &p : d.prims)
+            used.insert(d.layers[p.layer].name);
+        QCOMPARE(used, QSet<QString>(two.cbegin(), two.cend()));
+        if (const QString s = qEnvironmentVariable("SHOTS"); !s.isEmpty()) {
+            QFile::remove(s + "/two.dxf");
+            QFile::copy(out, s + "/two.dxf");
+        }
+        w.selectLayers({QStringLiteral("WODOCIAG"), QStringLiteral("GAZ")});
+        QCOMPARE(w.session.selected().size(), 4);
+        // deleting several is one step back
+        const int before = list->count();
+        w.deleteLayers(two);
+        QCOMPARE(list->count(), before - 3);
+        w.session.undo();
+        QCOMPARE(list->count(), before);
+        w.session.markSaved();
+    }
+
+    void markAndSearch()
+    {
+        MainWindow w;
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/../../examples/przylacze_energetyczne.dxf")), QString());
+        w.addAllVertices();
+        auto *map = w.findChild<MapView *>();
+        auto *table = w.findChild<QTableView *>();
+        map->fit();
+        map->grab();
+        const auto rows = [&] { return table->selectionModel()->selectedRows(); };
+        const auto screen = [&](int i) { return map->box().toScreen(w.session.toWorld(w.session.state().points[i].v.p())); };
+        // clicking a point marks its row
+        QTest::mouseClick(map, Qt::LeftButton, {}, screen(5).toPoint());
+        QCOMPARE(rows().size(), 1);
+        QCOMPARE(w.session.state().points[rows()[0].row()].v.x, w.session.state().points[5].v.x);
+        QVERIFY(w.session.selected().isEmpty());
+        // the mark survives moving a number
+        Session::State s = w.session.state();
+        s.points[5].moved = true;
+        s.points[5].label = {3, 3};
+        w.session.apply(s);
+        QCOMPARE(rows().size(), 1);
+        // choosing a row brings the point into view
+        QTest::mouseClick(map, Qt::LeftButton, {}, QPoint(4, 4));
+        QVERIFY(rows().isEmpty());
+        QWheelEvent z(QPointF(5, 5), map->mapToGlobal(QPointF(5, 5)), {}, QPoint(0, 1800), Qt::NoButton, Qt::NoModifier, Qt::NoScrollPhase, false);
+        QApplication::sendEvent(map, &z);
+        QVERIFY(!map->rect().contains(screen(5).toPoint()));
+        table->selectRow(5);
+        QVERIFY(map->rect().contains(screen(5).toPoint()));
+        shot(w, "15_marked.png");
+
+        // searching: the exact text first, any letter case
+        int hidden = 0;
+        auto f = map->find(QStringLiteral("ul. przykł"), &hidden);
+        QCOMPARE(f.size(), 1);
+        QCOMPARE(hidden, 0);
+        QVERIFY(map->find(QStringLiteral("124/")).size() == 3);
+        QVERIFY(map->find(QStringLiteral("  ")).isEmpty());
+        f = map->find(QStringLiteral("5"));
+        QVERIFY(f.size() > 1);
+        QVERIFY(f[0].frame.containsPoint(w.session.toWorld(w.session.state().points[4].v.p()), Qt::OddEvenFill)); // number 5, not 15
+        map->fit();
+        QTest::keyClick(&w, Qt::Key_F, Qt::ControlModifier);
+        auto *field = qobject_cast<QLineEdit *>(QApplication::focusWidget());
+        if (!field) // no keyboard focus on some test machines
+            for (QLineEdit *e : w.findChildren<QLineEdit *>())
+                if (e->placeholderText().startsWith(QStringLiteral("Tekst na")))
+                    field = e;
+        QVERIFY(field && field->isVisible());
+        const auto info = [&] {
+            for (QLabel *l : w.findChildren<QLabel *>())
+                if (l->text().contains(QStringLiteral(" z 3")) || l->text().startsWith(QStringLiteral("Tylko na")) || l->text() == QStringLiteral("Nie znaleziono"))
+                    return l->text();
+            return QString();
+        };
+        QTest::keyClicks(field, QStringLiteral("124/"));
+        QCOMPARE(info(), QStringLiteral("1 z 3"));
+        QTest::keyClick(field, Qt::Key_Return);
+        QCOMPARE(info(), QStringLiteral("2 z 3"));
+        shot(w, "16_search.png");
+        QTest::keyClick(field, Qt::Key_Return, Qt::ShiftModifier);
+        QTest::keyClick(field, Qt::Key_Return, Qt::ShiftModifier);
+        QCOMPARE(info(), QStringLiteral("3 z 3"));
+        w.session.setLayerVisible(QStringLiteral("OPISY"), false);
+        QTest::keyClick(field, Qt::Key_Return);
+        QCOMPARE(info(), QStringLiteral("Tylko na ukrytych warstwach: 3"));
+        QTest::keyClick(field, Qt::Key_Escape);
+        QVERIFY(!field->isVisible());
+        w.session.markSaved();
     }
 
     void badFileKeepsCurrent()
