@@ -41,6 +41,14 @@ public:
     void showOnlyLayers(const QStringList &names);
     // Ctrl+F: shows the place with the text; step moves between the places found
     void search(const QString &words, int step = 0);
+    // Texts: new ones of the user and changes to those of the drawing
+    void addNote(const Note &n);
+    void changeText(MapView::TextRef t, const QString &text, double angle, double mm); // mm: height on paper, 0 = as it was
+    void sizeText(MapView::TextRef t, double factor);
+    void moveText(MapView::TextRef t, QPointF by);
+    void turnText(MapView::TextRef t, double by);
+    void removeText(MapView::TextRef t);
+    void setLeaders(const QVector<int> &rows, bool on);
     QString exportPoints(const QString &path) const;
     struct ImportOptions {
         Crs crs = Crs::Local;
@@ -82,7 +90,13 @@ private:
     QComboBox *shape_, *color_;
     QDoubleSpinBox *shapeMm_;
     QPushButton *restore_;
-    QWidget *searchBar_;
+    QWidget *searchBar_, *sheetBar_;
+    QComboBox *sheetPaper_, *sheetScale_, *sheetTurn_, *sheetFoot_;
+    QDoubleSpinBox *sheetSpace_;
+    int sheetsAt_ = 0; // scale the sheets were last arranged for
+    QLabel *sheetInfo_;
+    QDoubleSpinBox *textScale_;
+    double noteMm_ = 2, noteAngle_ = 0; // of the last note
     QLineEdit *searchText_;
     QLabel *searchInfo_;
     QVector<MapView::Found> found_;
@@ -113,6 +127,14 @@ private:
     void layerMenu(const QPoint &at);
     void askExportLayers(const QStringList &layers);
     QWidget *buildSearch();
+    QWidget *buildSheets();
+    void showSheets(); // brings the sheet bar up to date
+    void setTool(MapView::Mode m, const QString &hint = {});
+    void openPrint();
+    void changeSheets(const PrintSettings &before);
+    bool askText(QString &text, double &angle, double &mm, const QString &title);
+    void askNote(QPointF at);
+    void askChange(MapView::TextRef t);
     void closeSearch();
     void setPointStyle();
     void showPointStyle();

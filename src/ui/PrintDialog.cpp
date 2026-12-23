@@ -2,6 +2,7 @@
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDate>
+#include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFileDialog>
 #include <QFileInfo>
@@ -47,7 +48,7 @@ void drawMap(QPainter &p, double k, const Session &s, const PrintSettings &o, co
     renderDrawing(p, s, v, st);
 }
 
-void drawSurround(QPainter &p, double k, const Session &s, const PrintSettings &o, const Sheet &sh)
+void drawSurround(QPainter &p, double k, const Session &s, const PrintSettings &o, const Sheet &sh, int number)
 {
     const auto text = [&](double x, double y, const QString &t, double h, int al = 0) { drawCadText(p, {x * k, y * k}, t, h * k, 0, al, 0); };
     p.setRenderHint(QPainter::Antialiasing);
@@ -71,7 +72,9 @@ void drawSurround(QPainter &p, double k, const Session &s, const PrintSettings &
 
     text(f.left() + 4, y + 7.5, o.title, 3.4);
     text(f.left() + 4, y + 13.5,
-         QStringLiteral("Układ rysunku: %1    %2").arg(crsName(s.crs()), QDate::currentDate().toString(QStringLiteral("dd.MM.yyyy"))), 2);
+         QStringLiteral("Układ rysunku: %1    %2").arg(crsName(s.crs()), QDate::currentDate().toString(QStringLiteral("dd.MM.yyyy")))
+             + (o.maps() > 1 ? QStringLiteral("    Arkusz %1 z %2").arg(number + 1).arg(o.maps()) : QString()),
+         2);
     text(f.right() - 4, y + 7.5, QStringLiteral("Skala 1:%1").arg(s.sketchScale()), 3.4, 2);
     // Scale bar, 4 x 1 cm
     const double bx = f.right() - 44;
@@ -99,7 +102,7 @@ struct ListLayout {
     }
 };
 
-int pageCount(const PointModel &pts, const PrintSettings &o) { return 1 + (o.table && !pts.visibleRows().isEmpty() ? ListLayout(sheetFor(o), pts).pages : 0); }
+int pageCount(const PointModel &pts, const PrintSettings &o) { return o.maps() + (o.table && !pts.visibleRows().isEmpty() ? ListLayout(sheetFor(o), pts).pages : 0); }
 
 void drawList(QPainter &p, double k, const Session &s, const PointModel &pts, const PrintSettings &o, const Sheet &sh, int pg)
 {
@@ -151,20 +154,6 @@ int crowdedCount(const QVector<PlacedLabel> &l)
 
 } // namespace
 
-Sheet sheetFor(const PrintSettings &o)
-{
-    QSizeF z = QPageSize(o.paper).size(QPageSize::Millimeter);
-    if (o.landscape)
-        z.transpose();
-    Sheet s;
-    s.paper = QRectF(QPointF(0, 0), z);
-    s.page = s.paper.adjusted(10, 10, -10, -10);
-    const double foot = o.footer ? 18 : 0;
-    s.map = s.page.adjusted(0, 0, 0, -foot);
-    s.foot = QRectF(s.page.left(), s.map.bottom(), s.page.width(), foot);
-    return s;
-}
-
 QSizeF labelSafeArea(const Sheet &s) { return {s.map.width() - 16, s.map.height() - 16}; }
 
 void applyPage(QPrinter &p, const PrintSettings &o)
@@ -178,27 +167,36 @@ void applyPage(QPrinter &p, const PrintSettings &o)
 PrintResult printSession(QPrinter &pr, const Session &s, const PointModel &pts, const PrintSettings &o)
 {
     PrintResult res;
-    applyPage(pr, o);
+    applyPage(pr, o.at(0));
     QPainter p(&pr);
     if (!p.isActive())
         return res;
     const double k = pr.resolution() / 25.4;
-    const Sheet sh = sheetFor(o);
     QVector<PlacedLabel> labels;
     if (o.labels)
         labels = layoutLabels(s, s.sketchScale(), s.labelMm());
     res.crowded = crowdedCount(labels);
-    res.fits = drawingFits(s, o);
-    p.save();
-    p.setClipRect(scaled(sh.map, k));
-    p.translate(sh.map.topLeft() * k);
-    drawMap(p, k, s, o, sh, labels, 0);
-    p.restore();
-    drawSurround(p, k, s, o, sh);
-    res.pages = pageCount(pts, o);
-    for (int i = 1; i < res.pages; ++i) {
+    res.fits = o.sheets.isEmpty() ? drawingFits(s, o) : true;
+    const auto newPage = [&](bool landscape) {
+        pr.setPageOrientation(landscape ? QPageLayout::Landscape : QPageLayout::Portrait);
         pr.newPage();
-        drawList(p, k, s, pts, o, sh, i - 1);
+    };
+    for (int i = 0; i < o.maps(); ++i) {
+        const PrintSettings one = o.at(i);
+        const Sheet sh = sheetFor(one);
+        if (i)
+            newPage(one.landscape);
+        p.save();
+        p.setClipRect(scaled(sh.map, k));
+        p.translate(sh.map.topLeft() * k);
+        drawMap(p, k, s, one, sh, labels, 0);
+        p.restore();
+        drawSurround(p, k, s, one, sh, i);
+    }
+    res.pages = pageCount(pts, o);
+    for (int i = o.maps(); i < res.pages; ++i) {
+        newPage(o.landscape);
+        drawList(p, k, s, pts, o, sheetFor(o), i - o.maps());
     }
     return res;
 }
@@ -222,20 +220,20 @@ const QVector<PlacedLabel> &SheetPreview::labels()
 
 double SheetPreview::pixelsPerMm() const
 {
-    const QSizeF z = sheetFor(o_).paper.size();
+    const QSizeF z = sheetFor(o_.at(page_)).paper.size();
     return std::max(0.05, std::min((width() - 24) / z.width(), (height() - 24) / z.height()));
 }
 
 QPointF SheetPreview::origin() const
 {
-    const QSizeF z = sheetFor(o_).paper.size() * pixelsPerMm();
+    const QSizeF z = sheetFor(o_.at(page_)).paper.size() * pixelsPerMm();
     return {(width() - z.width()) / 2, (height() - z.height()) / 2};
 }
 
 void SheetPreview::refresh()
 {
     page_ = std::min(page_, pageCount(pts_, o_) - 1);
-    setCursor(page_ == 0 ? Qt::OpenHandCursor : Qt::ArrowCursor);
+    setCursor(page_ < o_.maps() ? Qt::OpenHandCursor : Qt::ArrowCursor);
     dirty_ = true;
     QWidget::update();
 }
@@ -248,7 +246,7 @@ void SheetPreview::setPage(int page)
 
 void SheetPreview::renderMap()
 {
-    const Sheet sh = sheetFor(o_);
+    const Sheet sh = sheetFor(o_.at(page_));
     const double k = pixelsPerMm(), r = devicePixelRatioF();
     QElapsedTimer t;
     t.start();
@@ -256,7 +254,7 @@ void SheetPreview::renderMap()
     map_.setDevicePixelRatio(r);
     map_.fill(Qt::white);
     QPainter p(&map_);
-    drawMap(p, k, s_, o_, sh, labels(), 0.7);
+    drawMap(p, k, s_, o_.at(page_), sh, labels(), 0.7);
     renderMs_ = t.elapsed();
     shift_ = {};
     dirty_ = false;
@@ -264,14 +262,14 @@ void SheetPreview::renderMap()
 
 void SheetPreview::paintEvent(QPaintEvent *)
 {
-    const Sheet sh = sheetFor(o_);
+    const Sheet sh = sheetFor(o_.at(page_));
     const double k = pixelsPerMm();
     QPainter p(this);
     p.fillRect(rect(), QColor(150, 154, 160));
     p.translate(origin());
     p.fillRect(scaled(sh.paper, k), Qt::white);
-    if (page_ > 0)
-        return drawList(p, k, s_, pts_, o_, sh, page_ - 1);
+    if (page_ >= o_.maps())
+        return drawList(p, k, s_, pts_, o_, sh, page_ - o_.maps());
     // Slow drawings: while dragging only shift the last image
     if (dirty_ && !(drag_ && renderMs_ > 60))
         renderMap();
@@ -279,14 +277,14 @@ void SheetPreview::paintEvent(QPaintEvent *)
     p.setClipRect(scaled(sh.map, k));
     p.drawPixmap(sh.map.topLeft() * k + shift_, map_);
     p.restore();
-    drawSurround(p, k, s_, o_, sh);
+    drawSurround(p, k, s_, o_, sh, page_);
 }
 
 void SheetPreview::resizeEvent(QResizeEvent *) { dirty_ = true; }
 
 void SheetPreview::mousePressEvent(QMouseEvent *e)
 {
-    if (page_ != 0 || e->button() != Qt::LeftButton)
+    if (page_ >= o_.maps() || e->button() != Qt::LeftButton)
         return;
     drag_ = true;
     last_ = e->position();
@@ -300,7 +298,11 @@ void SheetPreview::mouseMoveEvent(QMouseEvent *e)
     const QPointF d = e->position() - last_;
     last_ = e->position();
     const double metres = s_.sketchScale() / 1000.0 / pixelsPerMm(); // per pixel
-    o_.center = mapCenter(s_, o_) + QPointF(-d.x(), d.y()) * metres;
+    const QPointF by = QPointF(-d.x(), d.y()) * metres;
+    if (o_.sheets.isEmpty())
+        o_.center = mapCenter(s_, o_) + by;
+    else
+        o_.sheets[page_].center += by;
     shift_ += d;
     dirty_ = true;
     QWidget::update();
@@ -317,6 +319,33 @@ void SheetPreview::mouseReleaseEvent(QMouseEvent *e)
 
 // ---- Dialog ----
 
+void fillFoot(QComboBox *foot, QDoubleSpinBox *space)
+{
+    foot->addItems({QStringLiteral("Bez tabelki"), QStringLiteral("Tabelka"), QStringLiteral("Puste miejsce")});
+    foot->setToolTip(QStringLiteral("Tabelka: tytuł, skala i układ. Puste miejsce: na własną tabelkę lub pieczątkę."));
+    space->setRange(5, 200);
+    space->setDecimals(0);
+    space->setSingleStep(5);
+    space->setSuffix(QStringLiteral(" mm"));
+    space->setValue(30);
+    space->setToolTip(QStringLiteral("Wysokość pustego miejsca na dole"));
+}
+
+void showFoot(QComboBox *foot, QDoubleSpinBox *space, const PrintSettings &o)
+{
+    const QSignalBlocker a(foot), b(space);
+    foot->setCurrentIndex(o.footer ? 1 : o.space > 0 ? 2 : 0);
+    if (o.space > 0)
+        space->setValue(o.space);
+    space->setVisible(!o.footer && o.space > 0);
+}
+
+void readFoot(const QComboBox *foot, const QDoubleSpinBox *space, PrintSettings &o)
+{
+    o.footer = foot->currentIndex() == 1;
+    o.space = foot->currentIndex() == 2 ? space->value() : 0;
+}
+
 PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QPointF viewCenter, QWidget *parent)
     : QDialog(parent), s_(s), pts_(pts), o_(o)
 {
@@ -329,7 +358,9 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     paper_->setCurrentIndex(paper_->findData(int(o.paper)));
     orient_ = new QComboBox;
     orient_->addItems({QStringLiteral("Pionowo"), QStringLiteral("Poziomo")});
-    orient_->setCurrentIndex(o.landscape);
+    orient_->setCurrentIndex(o.at(0).landscape);
+    range_ = new QComboBox;
+    range_->addItems({QStringLiteral("Wszystkie arkusze (%1)").arg(o.maps()), QStringLiteral("Tylko arkusz z podglądu")});
     scale_ = new QComboBox;
     scale_->setEditable(true);
     scale_->setInsertPolicy(QComboBox::NoInsert);
@@ -337,17 +368,19 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     for (const int v : kScales)
         scale_->addItem(QStringLiteral("1:%1").arg(v), v);
     showScale();
-    auto *fitBtn = new QPushButton(QStringLiteral("Dopasuj skalę do arkusza"));
-    auto *centerBtn = new QPushButton(QStringLiteral("Wyśrodkuj rysunek"));
+    auto *fitBtn = fit_ = new QPushButton(QStringLiteral("Dopasuj skalę do arkusza"));
+    auto *centerBtn = middle_ = new QPushButton(QStringLiteral("Wyśrodkuj rysunek"));
     auto *viewBtn = new QPushButton(QStringLiteral("Ustaw jak na ekranie"));
     viewBtn->setToolTip(QStringLiteral("Środek arkusza tam, gdzie środek widoku w głównym oknie"));
     labels_ = new QCheckBox(QStringLiteral("Numery punktów"));
     frame_ = new QCheckBox(QStringLiteral("Ramka"));
-    footer_ = new QCheckBox(QStringLiteral("Tabelka na dole (tytuł, skala, układ)"));
+    foot_ = new QComboBox;
+    space_ = new QDoubleSpinBox;
+    fillFoot(foot_, space_);
+    showFoot(foot_, space_, o);
     table_ = new QCheckBox(QStringLiteral("Wykaz współrzędnych na osobnej stronie"));
     labels_->setChecked(o.labels);
     frame_->setChecked(o.frame);
-    footer_->setChecked(o.footer);
     table_->setChecked(o.table);
     table_->setEnabled(pts.rowCount() > 0);
     info_ = new QLabel;
@@ -355,20 +388,22 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     info_->setStyleSheet(QStringLiteral("color: #c4182e"));
 
     auto *form = new QFormLayout;
-    form->setRowWrapPolicy(QFormLayout::WrapAllRows);
+    form->setRowWrapPolicy(QFormLayout::DontWrapRows);
     form->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
+    if (o.maps() > 1)
+        form->addRow(QStringLiteral("Drukuj"), range_);
     form->addRow(QStringLiteral("Papier"), paper_);
     form->addRow(QStringLiteral("Układ strony"), orient_);
     form->addRow(QStringLiteral("Skala"), scale_);
     form->addRow(fitBtn);
-    auto *hint = new QLabel(QStringLiteral("Rysunek w podglądzie można przesuwać."));
-    hint->setWordWrap(true);
-    form->addRow(hint);
     form->addRow(centerBtn);
     form->addRow(viewBtn);
     form->addRow(labels_);
     form->addRow(frame_);
-    form->addRow(footer_);
+    auto *bottom = new QHBoxLayout;
+    bottom->addWidget(foot_, 1);
+    bottom->addWidget(space_);
+    form->addRow(bottom);
     form->addRow(table_);
     form->addRow(QStringLiteral("Tytuł"), title_);
     auto *printBtn = new QPushButton(QStringLiteral("Drukuj…"));
@@ -394,13 +429,14 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     left->addWidget(pdfBtn);
     left->addWidget(closeBtn);
     auto *panel = new QWidget;
-    panel->setFixedWidth(290);
+    panel->setFixedWidth(310);
     panel->setLayout(left);
     // Enter in the scale or title field must not press a button
     for (QPushButton *b : panel->findChildren<QPushButton *>())
         b->setAutoDefault(false);
 
     preview_ = new SheetPreview(s, pts, o);
+    preview_->setToolTip(QStringLiteral("Rysunek w podglądzie można przesuwać."));
     prev_ = new QPushButton(QStringLiteral("‹ Poprzednia"));
     next_ = new QPushButton(QStringLiteral("Następna ›"));
     prev_->setAutoDefault(false);
@@ -426,8 +462,10 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     connect(title_, &QLineEdit::textChanged, this, changed);
     for (QComboBox *w : {paper_, orient_})
         connect(w, &QComboBox::currentIndexChanged, this, changed);
-    for (QCheckBox *w : {labels_, frame_, footer_, table_})
+    for (QCheckBox *w : {labels_, frame_, table_})
         connect(w, &QCheckBox::toggled, this, changed);
+    connect(foot_, &QComboBox::currentIndexChanged, this, changed);
+    connect(space_, &QDoubleSpinBox::valueChanged, this, changed);
     connect(scale_, &QComboBox::activated, this, &PrintDialog::applyScale);
     connect(scale_->lineEdit(), &QLineEdit::editingFinished, this, &PrintDialog::applyScale);
     connect(fitBtn, &QPushButton::clicked, this, [this] {
@@ -441,7 +479,10 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
         update();
     });
     connect(viewBtn, &QPushButton::clicked, this, [this, viewCenter] {
-        o_.center = viewCenter;
+        if (o_.sheets.isEmpty())
+            o_.center = viewCenter;
+        else if (preview_->page() < o_.maps())
+            o_.sheets[preview_->page()].center = viewCenter;
         update();
     });
     connect(preview_, &SheetPreview::moved, this, &PrintDialog::update);
@@ -461,13 +502,31 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
 
 void PrintDialog::readControls()
 {
+    const PrintSettings before = o_;
     o_.title = title_->text().trimmed();
     o_.paper = QPageSize::PageSizeId(paper_->currentData().toInt());
-    o_.landscape = orient_->currentIndex() == 1;
+    const bool landscape = orient_->currentIndex() == 1;
+    if (o_.sheets.isEmpty())
+        o_.landscape = landscape;
+    else if (preview_->page() < o_.maps())
+        o_.sheets[preview_->page()].landscape = landscape;
     o_.labels = labels_->isChecked();
     o_.frame = frame_->isChecked();
-    o_.footer = footer_->isChecked();
+    readFoot(foot_, space_, o_);
+    showFoot(foot_, space_, o_);
+    if (o_.paper != before.paper || o_.footer != before.footer || o_.space != before.space)
+        keepTogether(before, s_.sketchScale(), o_, s_.sketchScale());
     o_.table = table_->isChecked();
+}
+
+PrintSettings PrintDialog::chosen() const
+{
+    PrintSettings o = o_;
+    if (o.maps() > 1 && range_->currentIndex() == 1) {
+        o.sheets = {o_.sheets[std::min(preview_->page(), o_.maps() - 1)]};
+        o.table = false;
+    }
+    return o;
 }
 
 void PrintDialog::showScale()
@@ -497,9 +556,17 @@ void PrintDialog::update()
         w->setVisible(pages > 1);
     prev_->setEnabled(page > 0);
     next_->setEnabled(page + 1 < pages);
-    title_->setEnabled(o_.footer || pages > 1);
+    title_->setEnabled(o_.footer || o_.table);
+    const bool map = page < o_.maps(), placed = !o_.sheets.isEmpty();
+    if (map) {
+        const QSignalBlocker b(orient_);
+        orient_->setCurrentIndex(o_.at(page).landscape);
+    }
+    orient_->setEnabled(map);
+    fit_->setEnabled(!placed);
+    middle_->setEnabled(!placed);
     QStringList warn;
-    if (!drawingFits(s_, o_))
+    if (!placed && !drawingFits(s_, o_))
         warn << QStringLiteral("Część rysunku wychodzi poza arkusz.");
     if (const int n = o_.labels ? crowdedCount(preview_->labels()) : 0)
         warn << QStringLiteral("Nie wydrukują się numery, dla których brakuje miejsca: %1. Wybierz większą skalę lub mniejszą wysokość numerów.").arg(n);
@@ -510,7 +577,7 @@ void PrintDialog::print()
 {
     applyScale();
     QPrinter p(QPrinter::HighResolution);
-    applyPage(p, o_);
+    applyPage(p, chosen().at(0));
     QPrintDialog dlg(&p, this);
     if (dlg.exec() != QDialog::Accepted)
         return;
@@ -522,7 +589,7 @@ void PrintDialog::print()
                                  .arg(p.pageLayout().pageSize().name(), paper_->currentText()));
         return;
     }
-    if (!printSession(p, s_, pts_, o_).pages)
+    if (!printSession(p, s_, pts_, chosen()).pages)
         QMessageBox::warning(this, QStringLiteral("Wydruk"), QStringLiteral("Nie udało się rozpocząć wydruku."));
 }
 
@@ -537,7 +604,7 @@ void PrintDialog::savePdf()
     QPrinter p(QPrinter::HighResolution);
     p.setOutputFormat(QPrinter::PdfFormat);
     p.setOutputFileName(path);
-    if (printSession(p, s_, pts_, o_).pages)
+    if (printSession(p, s_, pts_, chosen()).pages)
         QMessageBox::information(this, QStringLiteral("PDF"), QStringLiteral("Zapisano %1").arg(QFileInfo(path).fileName()));
     else
         QMessageBox::warning(this, QStringLiteral("PDF"), QStringLiteral("Nie udało się zapisać pliku PDF."));

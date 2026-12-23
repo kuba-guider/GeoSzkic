@@ -31,6 +31,29 @@ const CadFont &cadFont()
 
 double cadTextWidth(const QString &line, double height) { return cadFont().fm.horizontalAdvance(line) * height / cadFont().cap; }
 
+TextShape textShape(const Session &s, const Prim &p) { return {p.text, s.toWorld(p.pts[0]), s.toWorld(p.dir), p.height, p.hAlign, p.vAlign}; }
+
+TextShape textShape(const Session &s, const Note &n)
+{
+    const double a = n.angle * M_PI / 180;
+    return {n.text, s.toWorld(n.at), {std::cos(a), std::sin(a)}, n.mm * s.sketchScale() / 1000, 0, 2};
+}
+
+QPolygonF textFrame(const TextShape &t, double m)
+{
+    const QStringList rows = t.text.split(u'\n');
+    const double full = t.height * (1 + 1.67 * double(rows.size() - 1));
+    double w = 0;
+    for (const QString &l : rows)
+        w = std::max(w, cadTextWidth(l, t.height));
+    const QPointF up(-t.dir.y(), t.dir.x());
+    const double x = t.hAlign == 1 ? -w / 2 : t.hAlign == 2 ? -w : 0, y = t.vAlign == 2 ? -full : t.vAlign == 1 ? -full / 2 : 0;
+    QPolygonF frame;
+    for (const QPointF &c : {QPointF(x - m, y - m), QPointF(x + w + m, y - m), QPointF(x + w + m, y + full + m), QPointF(x - m, y + full + m)})
+        frame << t.at + t.dir * c.x() + up * c.y();
+    return frame;
+}
+
 void drawCadText(QPainter &p, QPointF at, const QString &text, double height, double angle, int h, int v)
 {
     const auto &[font, fm, cap] = cadFont();
@@ -125,6 +148,17 @@ void renderDrawing(QPainter &p, const Session &s, const ViewBox &v, const Render
                 poly.push_back(scr(w));
             p.drawPolyline(poly);
         }
+    }
+
+    for (const Note &n : s.state().notes) {
+        const TextShape t = textShape(s, n);
+        if (t.height * v.scale <= st.minLabel || !s.layerVisible(n.layer) || &n == st.hideNote)
+            continue;
+        const QRectF f = textFrame(t, 0).boundingRect();
+        if (f.right() < x0 || f.left() > x1 || f.bottom() < y0 || f.top() > y1)
+            continue;
+        p.setPen(QColor(n.color));
+        drawCadText(p, v.toScreen(t.at), t.text, t.height * v.scale, -n.angle, 0, 2);
     }
 
     const QColor ink(s.pointStyle().color);

@@ -41,7 +41,8 @@ add_library(geoui STATIC
   src/ui/PointModel.cpp
   src/ui/PrintDialog.cpp
   src/ui/Render.cpp
-  src/ui/Session.cpp)
+  src/ui/Session.cpp
+  src/ui/Sheets.cpp)
 qt_add_resources(geoui icons PREFIX /icons BASE src/ui/icons FILES
   src/ui/icons/open.png
   src/ui/icons/save.png
@@ -51,6 +52,8 @@ qt_add_resources(geoui icons PREFIX /icons BASE src/ui/icons FILES
   src/ui/icons/fit.png
   src/ui/icons/lengths.png
   src/ui/icons/search.png
+  src/ui/icons/sheets.png
+  src/ui/icons/texts.png
   src/ui/icons/undo.png
   src/ui/icons/redo.png
   src/ui/icons/print.png)

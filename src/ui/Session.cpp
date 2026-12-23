@@ -5,6 +5,7 @@
 #include <QCollator>
 #include <QJsonArray>
 #include <algorithm>
+#include <cmath>
 
 void Session::load(const QString &path)
 {
@@ -24,6 +25,8 @@ void Session::load(const QString &path)
     redo_.clear();
     selected_.clear();
     selectedPrims_.clear();
+    originals_.clear();
+    textScale_ = 1;
     hidden_.clear();
     touching_.reset();
     before_.reset();
@@ -181,6 +184,12 @@ QVector<Session::LayerInfo> Session::layerList() const
     };
     for (const AddedLayer &l : state_.added)
         add(l.name, l.color, true, int(l.segs.size()));
+    QHash<QString, int> notes;
+    for (const Note &n : state_.notes)
+        ++notes[n.layer.toUpper()];
+    for (const Note &n : state_.notes)
+        if (!ownsLayer(n.layer))
+            add(n.layer, n.color, true, notes.value(n.layer.toUpper()));
     for (const SurveyPoint &p : state_.points)
         if (!listed.contains(p.layer.toUpper()) && !ownsLayer(p.layer))
             add(p.layer, pointStyle_.color, true, 0);
@@ -252,6 +261,8 @@ void Session::setAllVisible(bool on)
             hidden_.insert(l.name.toUpper());
         for (const SurveyPoint &p : std::as_const(state_.points))
             hidden_.insert(p.layer.toUpper());
+        for (const Note &n : std::as_const(state_.notes))
+            hidden_.insert(n.layer.toUpper());
     }
     dropHiddenSelection();
     ++version_;
@@ -264,6 +275,7 @@ void Session::deleteLayers(const QStringList &names)
     State s = state_;
     s.points.removeIf([&](const SurveyPoint &p) { return among(p.layer); });
     s.added.removeIf([&](const AddedLayer &l) { return among(l.name); });
+    s.notes.removeIf([&](const Note &n) { return among(n.layer); });
     for (const QString &n : names)
         if (ownsLayer(n))
             s.removed.insert(n.toUpper());
@@ -310,7 +322,44 @@ void Session::syncRemoved()
 {
     for (Layer &l : drawing_.layers)
         l.removed = state_.removed.contains(l.name.toUpper());
+    syncTexts();
     dropHiddenSelection();
+}
+
+// The drawing in memory shows the changed texts, so everything else needs no special care
+void Session::syncTexts()
+{
+    for (auto it = originals_.cbegin(); it != originals_.cend(); ++it)
+        drawing_.prims[it.key()] = *it;
+    originals_.clear();
+    for (auto it = state_.edits.cbegin(); it != state_.edits.cend(); ++it) {
+        if (it.key() < 0 || it.key() >= drawing_.prims.size() || drawing_.prims[it.key()].src < 0)
+            continue;
+        Prim &p = drawing_.prims[it.key()];
+        originals_.insert(it.key(), p);
+        if (!it->text.isNull())
+            p.text = it->text;
+        p.pts[0] += it->by;
+        const double a = it->angle * M_PI / 180, c = std::cos(a), s = std::sin(a);
+        p.dir = {p.dir.x() * c - p.dir.y() * s, p.dir.x() * s + p.dir.y() * c};
+        p.gone = it->gone;
+        p.height *= it->scale;
+        p.box = QRectF(p.pts[0], QSizeF(0, 0));
+    }
+}
+
+void Session::setTextScale(double k)
+{
+    k = std::clamp(k, 0.05, 20.0);
+    const double f = k / textScale_;
+    for (Prim &p : drawing_.prims)
+        if (p.type == Prim::Text)
+            p.height *= f;
+    for (Prim &p : originals_)
+        p.height *= f;
+    textScale_ = k;
+    ++version_;
+    emit viewChanged();
 }
 
 void Session::dropHiddenSelection()
@@ -410,14 +459,19 @@ QJsonObject Session::toJson() const
 {
     QJsonArray pts, added;
     for (const SurveyPoint &p : state_.points)
-        pts.push_back(QJsonArray{p.nr, p.v.x, p.v.y, p.v.z, p.moved, p.label.x(), p.label.y(), p.layer});
+        pts.push_back(QJsonArray{p.nr, p.v.x, p.v.y, p.v.z, p.moved, p.label.x(), p.label.y(), p.layer, p.noLeader});
     for (const AddedLayer &l : state_.added) {
         QJsonArray s;
         for (const Segment &g : l.segs)
             s.push_back(QJsonArray{g.a.x, g.a.y, g.a.z, g.b.x, g.b.y, g.b.z, g.bulge});
         added.push_back(QJsonObject{{"name", l.name}, {"color", double(l.color)}, {"segs", s}});
     }
-    return {{"path", path_}, {"crs", int(crs_)}, {"out", int(outCrs_)}, {"swap", swapped_}, {"scale", scale_}, {"labelMm", labelMm_}, {"removed", QJsonArray::fromStringList(QStringList(state_.removed.cbegin(), state_.removed.cend()))}, {"points", pts}, {"added", added}};
+    QJsonArray notes, edits;
+    for (const Note &n : state_.notes)
+        notes.push_back(QJsonArray{n.text, n.at.x(), n.at.y(), n.angle, n.mm, n.layer, double(n.color)});
+    for (auto it = state_.edits.cbegin(); it != state_.edits.cend(); ++it)
+        edits.push_back(QJsonArray{it.key(), it->text.isNull() ? QJsonValue() : QJsonValue(it->text), it->by.x(), it->by.y(), it->angle, it->gone, it->scale});
+    return {{"notes", notes}, {"edits", edits}, {"textScale", textScale_}, {"path", path_}, {"crs", int(crs_)}, {"out", int(outCrs_)}, {"swap", swapped_}, {"scale", scale_}, {"labelMm", labelMm_}, {"removed", QJsonArray::fromStringList(QStringList(state_.removed.cbegin(), state_.removed.cend()))}, {"points", pts}, {"added", added}};
 }
 
 void Session::restore(const QJsonObject &o)
@@ -428,7 +482,7 @@ void Session::restore(const QJsonObject &o)
         s.removed.insert(v.toString());
     for (const QJsonValue v : o["points"].toArray()) {
         const QJsonArray a = v.toArray();
-        s.points.push_back({a[0].toString(), {a[1].toDouble(), a[2].toDouble(), a[3].toDouble()}, a[4].toBool(), {a[5].toDouble(), a[6].toDouble()}, a[7].toString()});
+        s.points.push_back({a[0].toString(), {a[1].toDouble(), a[2].toDouble(), a[3].toDouble()}, a[4].toBool(), {a[5].toDouble(), a[6].toDouble()}, a[7].toString(), a[8].toBool()});
     }
     for (const QJsonValue v : o["added"].toArray()) {
         AddedLayer l;
@@ -440,11 +494,19 @@ void Session::restore(const QJsonObject &o)
         }
         s.added.push_back(l);
     }
+    for (const QJsonValue v : o["notes"].toArray()) {
+        const QJsonArray a = v.toArray();
+        s.notes.push_back({a[0].toString(), {a[1].toDouble(), a[2].toDouble()}, a[3].toDouble(), a[4].toDouble(), a[5].toString(), QRgb(a[6].toDouble())});
+    }
+    for (const QJsonValue v : o["edits"].toArray()) {
+        const QJsonArray a = v.toArray();
+        s.edits.insert(a[0].toInt(), {a[1].isString() ? a[1].toString(QStringLiteral("")) : QString(), {a[2].toDouble(), a[3].toDouble()}, a[4].toDouble(), a[5].toBool(), a[6].toDouble(1)});
+    }
     crs_ = Crs(o["crs"].toInt());
     outCrs_ = Crs(o["out"].toInt());
     swapped_ = o["swap"].toBool();
     scale_ = std::max(1, o["scale"].toInt(scale_));
     labelMm_ = o["labelMm"].toDouble(labelMm_);
     apply(std::move(s));
-    emit viewChanged();
+    setTextScale(o["textScale"].toDouble(1));
 }

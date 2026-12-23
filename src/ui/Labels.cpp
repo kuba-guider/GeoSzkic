@@ -85,7 +85,7 @@ private:
 
 class Layout {
 public:
-    Layout(const Session &s, int scale, double mm, bool file) : s_(s), file_(file), z_(labelSize(s, scale, mm)), margin_(std::max(0.18 * z_.height, std::clamp(0.25 * mm, 0.12, 0.3) * scale / 1000)),
+    Layout(const Session &s, int scale, double mm, bool file) : s_(s), scale_(scale), file_(file), z_(labelSize(s, scale, mm)), margin_(std::max(0.18 * z_.height, std::clamp(0.25 * mm, 0.12, 0.3) * scale / 1000)),
           grid_(std::max({z_.height * 4, 0.002 * scale, 1e-3}), s.state().points.isEmpty() ? QPointF() : at(s.state().points[0].v.p())) {}
 
     QVector<PlacedLabel> run()
@@ -118,6 +118,7 @@ public:
 
 private:
     const Session &s_;
+    int scale_;
     bool file_;
     LabelSize z_;
     double margin_;
@@ -175,6 +176,21 @@ private:
                 }
             }
         }
+        for (const Note &n : s_.state().notes) // their size follows the sketch scale of the layout
+            if (s_.layerVisible(n.layer)) {
+                const double h = n.mm * scale_ / 1000, a = n.angle * M_PI / 180;
+                QPointF u(std::cos(a), std::sin(a)), down(u.y(), -u.x());
+                if (file_) {
+                    u = s_.toFile(u);
+                    down = s_.toFile(down);
+                }
+                double y = h / 2;
+                for (const QString &l : n.text.split(u'\n')) {
+                    const QPointF o = at(n.at) + down * y;
+                    add(o, o + u * cadTextWidth(l, h), h * 0.6);
+                    y += h * 1.67;
+                }
+            }
         QVector<QPointF> q;
         for (const AddedLayer &l : s_.state().added)
             if (s_.layerVisible(l.name))
@@ -295,6 +311,7 @@ private:
         }
         if (!found) // it is not drawn, so it blocks nothing
             return l;
+        l.leader = l.leader && !sp.noLeader;
         grid_.cellsOf(l.box, [&](Grid::Key k) {
             boxes_[k].push_back(l.box);
             return false;
