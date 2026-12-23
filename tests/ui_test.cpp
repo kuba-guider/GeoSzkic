@@ -1486,7 +1486,7 @@ private slots:
                 const QPointF m = map ? map(q) : q;
                 x0 = std::min(x0, m.x()), x1 = std::max(x1, m.x()), y0 = std::min(y0, m.y()), y1 = std::max(y1, m.y());
             }
-            r << QStringLiteral("%1 %2 %3 %4 %5 %6").arg(p.type == Prim::Point ? u'P' : p.hatch ? u'H' : p.leader ? u'L' : u'G').arg(d.layers[p.layer].name, at({0, 0}).isNull() ? QString() : QStringLiteral("%1,%2").arg(x0, 0, 'f', 1).arg(y0, 0, 'f', 1),
+            r << QString(QChar(p.type == Prim::Point ? u'P' : p.hatch ? u'H' : p.leader ? u'L' : u'G')) + QStringLiteral(" %1 %2 %3 %4 %5").arg(d.layers[p.layer].name, at({0, 0}).isNull() ? QString() : QStringLiteral("%1,%2").arg(x0, 0, 'f', 1).arg(y0, 0, 'f', 1),
                                                           QStringLiteral("%1,%2").arg(x1, 0, 'f', 1).arg(y1, 0, 'f', 1)).arg(p.arrow.isEmpty() ? 0 : 1).arg(qRed(p.color) / 16 * 256 + qGreen(p.color) / 16 * 16 + qBlue(p.color) / 16);
         }
         return r;

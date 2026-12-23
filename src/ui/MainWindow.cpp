@@ -1116,8 +1116,8 @@ void MainWindow::sync()
     filling_ = false;
     showSheets();
     const int sel = int(session.selected().size());
-    const auto points = session.state().points.size(), shown = session.visiblePoints().count(true);
-    pointInfo_->setText(QStringLiteral("Punkty: %1%2%3").arg(points).arg(shown < points ? QStringLiteral(" (widoczne: %1)").arg(shown) : QString()).arg(sel ? QStringLiteral("   Zaznaczone linie: %1").arg(sel) : QString()));
+    const auto total = session.state().points.size(), shown = session.visiblePoints().count(true);
+    pointInfo_->setText(QStringLiteral("Punkty: %1%2%3").arg(total).arg(shown < total ? QStringLiteral(" (widoczne: %1)").arg(shown) : QString()).arg(sel ? QStringLiteral("   Zaznaczone linie: %1").arg(sel) : QString()));
     const auto &lab = map_->labels();
     const auto crowded = std::count_if(lab.cbegin(), lab.cend(), [](const PlacedLabel &l) { return !l.ok; });
     crowdInfo_->setVisible(crowded > 0);
