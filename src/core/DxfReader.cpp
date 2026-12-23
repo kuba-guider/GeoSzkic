@@ -527,7 +527,7 @@ private:
             p.text = cleanText(decode(str(x, 1)));
             setTextDir(p, m, num(x, 50) * kPi / 180, num(x, 40, 1));
             if (!p.text.trimmed().isEmpty())
-                add(std::move(p));
+                addText(std::move(p), x, c);
         } else if (t == "MTEXT") {
             Prim p = base(x, c);
             p.type = Prim::Text;
@@ -545,7 +545,7 @@ private:
                 a = std::atan2(num(x, 21), num(x, 11));
             setTextDir(p, c.m, a, num(x, 40, 1));
             if (!p.text.trimmed().isEmpty())
-                add(std::move(p));
+                addText(std::move(p), x, c);
         } else if (t == "HATCH") {
             hatch(x, c);
         } else if (t == "LEADER") {
@@ -555,6 +555,16 @@ private:
         } else {
             ++d_.skipped[QString::fromLatin1(t)];
         }
+    }
+
+    // Texts inside blocks belong to every copy of the block and stay as they are
+    void addText(Prim p, const Ent &x, const Ctx &c)
+    {
+        if (c.depth == 0) {
+            p.src = int(d_.texts.size());
+            d_.texts.push_back(x.b);
+        }
+        add(std::move(p));
     }
 
     static void setTextDir(Prim &p, const Affine &m, double angle, double height)

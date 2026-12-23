@@ -45,6 +45,26 @@ struct Prim {
     int hAlign = 0;          // 0 left, 1 centre, 2 right
     int vAlign = 0;          // 0 baseline/bottom, 1 middle, 2 top
     QRectF box;
+    int src = -1;            // text placed directly in the drawing: index into Drawing::texts
+    bool gone = false;       // text deleted by the user
+};
+
+// A change to a text of the original drawing, in file axes.
+struct TextEdit {
+    QString text;
+    QPointF by;              // moved by this much
+    double angle = 0;        // turned by this much [degrees, counterclockwise]
+    bool gone = false;
+};
+
+// A text added by the user.
+struct Note {
+    QString text;
+    QPointF at;              // upper left corner, file axes
+    double angle = 0;        // degrees, counterclockwise as seen on the screen
+    double mm = 2;           // capital height on paper
+    QString layer;
+    QRgb color = qRgb(0, 0, 0);
 };
 
 // Block insert: the one it is nested in (-1 = none) and its layer.
@@ -61,12 +81,13 @@ struct Drawing {
     QVector<InsertRef> inserts;
     QVector<Layer> layers;
     QVector<Prim> prims;
+    QVector<qsizetype> texts; // first token of every text that can be changed
     QMap<QString, int> skipped; // unsupported entity types
 
     // Deleting a layer also deletes the block inserts placed on it.
     bool isRemoved(const Prim &p) const
     {
-        if (layers[p.layer].removed)
+        if (p.gone || layers[p.layer].removed)
             return true;
         for (int i = p.via; i >= 0; i = inserts[i].parent)
             if (layers[inserts[i].layer].removed)
@@ -102,6 +123,7 @@ struct SurveyPoint {
     bool moved = false; // label placed manually
     QPointF label;      // if moved: offset of the label centre from the point [m]
     QString layer = {}; // DXF layer the point is saved on
+    bool noLeader = false; // no line to a number placed further away
 };
 
 struct DxfError : std::runtime_error {

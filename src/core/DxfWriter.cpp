@@ -96,6 +96,8 @@ public:
             used_.insert(l.name.toUpper());
         for (const SurveyPoint &p : o.points)
             used_.insert((p.layer.isEmpty() ? o.pointLayer : p.layer).toUpper());
+        for (const ExportText &x : o.texts)
+            used_.insert(x.layer.toUpper());
     }
 
     QVector<Edit> run()
@@ -217,6 +219,88 @@ private:
     }
 };
 
+// Changes texts in place: only the values that differ are replaced.
+void editTexts(const Drawing &d, const QVector<DxfToken> &t, const QMap<int, TextEdit> &changes, const QByteArray &eol, const Out &out, QVector<Edit> &edits)
+{
+    const qsizetype cuts = edits.size();
+    const auto pair = [&](int code, const QByteArray &v) { return QByteArray::number(code).rightJustified(3) + eol + v + eol; };
+    for (auto it = changes.cbegin(); it != changes.cend(); ++it) {
+        const TextEdit &e = *it;
+        const qsizetype b = d.texts.value(it.key(), -1);
+        if (b < 0 || std::any_of(edits.cbegin(), edits.cbegin() + cuts, [&](const Edit &q) { return t[b].pos >= q.pos && t[b].pos < q.pos + q.len; }))
+            continue; // left out together with its layer
+        qsizetype end = b + 1;
+        while (end < t.size() && t[end].code != 0)
+            ++end;
+        if (end >= t.size())
+            continue;
+        if (e.gone) {
+            edits.push_back({t[b].pos, t[end].pos - t[b].pos, {}});
+            continue;
+        }
+        const bool mtext = tokenValue(d.raw, t[b]).toUpper() == "MTEXT";
+        QMap<int, qsizetype> at; // the last pair with a code, except the first position
+        for (qsizetype i = b + 1; i < end; ++i)
+            if (!at.contains(t[i].code) || t[i].code == 1)
+                at[t[i].code] = i;
+        const auto num = [&](int code, double def = 0) { return at.contains(code) ? tokenValue(d.raw, t[at[code]]).toDouble() : def; };
+        const auto put = [&](qsizetype i, const QByteArray &v) { edits.push_back({t[i].val, t[i].len, v}); };
+        const auto drop = [&](int code) {
+            if (at.contains(code))
+                edits.push_back({t[at[code]].pos, t[at[code] + 1].pos - t[at[code]].pos, {}});
+        };
+        if (!e.text.isNull() && at.contains(1)) {
+            QString s = e.text;
+            if (mtext) {
+                s.replace(u'\\', QLatin1String("\\\\")).replace(u'{', QLatin1String("\\{")).replace(u'}', QLatin1String("\\}")).replace(u'\n', QLatin1String("\\P"));
+                for (qsizetype i = b + 1; i < end; ++i)
+                    if (t[i].code == 3)
+                        edits.push_back({t[i].pos, t[i + 1].pos - t[i].pos, {}});
+            } else {
+                s.replace(u'\n', u' ');
+            }
+            put(at[1], out.text(s));
+        }
+        // The file stores a mirrored system when the text faces down
+        const double side = !mtext && num(230, 1) < 0 ? -1 : 1, turn = e.angle * side;
+        const QPointF by(e.by.x() * side, e.by.y());
+        QPointF p(num(10), num(20)), q(num(11), num(21));
+        const bool second = !mtext && at.contains(11) && at.contains(21);
+        if (turn != 0) {
+            const double a = turn * kPi / 180, c = std::cos(a), s = std::sin(a);
+            const auto rotated = [&](QPointF v) { return QPointF(v.x() * c - v.y() * s, v.x() * s + v.y() * c); };
+            QByteArray more;
+            if (mtext) {
+                QPointF dir = at.contains(11) ? q : QPointF(std::cos(num(50) * kPi / 180), std::sin(num(50) * kPi / 180));
+                dir = rotated(dir);
+                for (const int code : {11, 21, 31, 50})
+                    drop(code);
+                more = pair(11, real(dir.x())) + pair(21, real(dir.y())) + pair(31, real(0));
+            } else {
+                // aligned texts turn around their second point
+                if (second && (num(72) != 0 || num(73) != 0 || num(74) != 0))
+                    p = q + rotated(p - q);
+                if (at.contains(50))
+                    put(at[50], real(num(50) + turn));
+                else
+                    more = pair(50, real(turn));
+            }
+            if (!more.isEmpty() && at.contains(40))
+                edits.push_back({t[at[40] + 1].pos, 0, more});
+        }
+        if (turn != 0 || !by.isNull()) {
+            if (at.contains(10) && at.contains(20)) {
+                put(at[10], real(p.x() + by.x()));
+                put(at[20], real(p.y() + by.y()));
+            }
+            if (second && !by.isNull()) {
+                put(at[11], real(q.x() + by.x()));
+                put(at[21], real(q.y() + by.y()));
+            }
+        }
+    }
+}
+
 } // namespace
 
 QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
@@ -318,6 +402,11 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
                 addLayer(name, o.pointColor);
             }
         }
+        for (const ExportText &x : o.texts)
+            if (const QString key = x.layer.toUpper(); !known.contains(key)) {
+                known.insert(key);
+                addLayer(x.layer, x.color);
+            }
     }
 
     Out ents(d, eol, layers.next());
@@ -370,7 +459,18 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
         }
     }
 
+    for (const ExportText &x : o.texts) {
+        ents.head("TEXT", x.layer, modelSpace, "AcDbText");
+        ents.xyz(10, {x.at.x(), x.at.y(), 0});
+        ents.g(40, x.height);
+        ents.g(1, ents.text(x.text));
+        ents.g(50, x.angle);
+        if (ents.modern)
+            ents.g(100, QByteArray("AcDbText"));
+    }
+
     QVector<Edit> edits = strip.run();
+    editTexts(d, t, o.edits, eol, ents, edits);
     edits.push_back({t[entEnd].pos, 0, ents.buf});
     if (layerEnd >= 0)
         edits.push_back({t[layerEnd].pos, 0, layers.buf});

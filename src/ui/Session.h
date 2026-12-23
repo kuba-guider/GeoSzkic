@@ -3,6 +3,7 @@
 #include "Drawing.h"
 #include "Measure.h"
 #include <QJsonObject>
+#include <QMap>
 #include <QObject>
 #include <QSet>
 #include <optional>
@@ -15,6 +16,8 @@ public:
         QVector<SurveyPoint> points;
         QVector<AddedLayer> added;
         QSet<QString> removed; // deleted layers of the original drawing, upper case
+        QVector<Note> notes;
+        QMap<int, TextEdit> edits; // changed texts of the drawing, by index of the object
     };
 
     using QObject::QObject;
@@ -41,6 +44,11 @@ public:
     };
     const PointStyle &pointStyle() const { return pointStyle_; }
     void setPointStyle(const PointStyle &p);
+    // Size of the texts of the drawing on the screen and on paper; the saved file keeps its own
+    double textScale() const { return textScale_; }
+    void setTextScale(double k);
+    // The layer new notes go to
+    static QString noteLayer() { return QStringLiteral("TEKSTY"); }
     // Changes whenever the labels need a new layout
     int layoutVersion() const { return version_; }
     bool modified() const { return modified_; }
@@ -116,10 +124,13 @@ private:
     int scale_ = 500, version_ = 0;
     double labelMm_ = 0.5;
     PointStyle pointStyle_;
+    double textScale_ = 1;
+    QMap<int, Prim> originals_; // changed texts as they were in the file
     std::optional<QSet<QString>> before_; // hidden layers before showOnly(), upper case
 
     bool ownsLayer(const QString &name) const; // a layer of the original drawing that still exists
     void syncRemoved();
+    void syncTexts();
     void dropHiddenSelection();
     void syncSelection();
 };

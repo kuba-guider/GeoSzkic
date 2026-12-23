@@ -1,6 +1,7 @@
 #pragma once
 #include "Measure.h"
 #include "Render.h"
+#include "Sheets.h"
 #include <QPixmap>
 #include <QPolygonF>
 #include <QWidget>
@@ -10,7 +11,7 @@
 class MapView : public QWidget {
     Q_OBJECT
 public:
-    enum Mode { Select, Points, Measure };
+    enum Mode { Select, Points, Measure, Texts, Sheets };
     explicit MapView(Session *s, QWidget *parent = nullptr);
 
     void setMode(Mode m);
@@ -34,6 +35,21 @@ public:
     };
     QVector<Found> find(const QString &words, int *hidden = nullptr) const;
     void showFound(const std::optional<Found> &f);
+    // A text that can be changed: a note of the user or a text of the drawing
+    struct TextRef {
+        int note = -1, prim = -1;
+        bool valid() const { return note >= 0 || prim >= 0; }
+        bool operator==(const TextRef &) const = default;
+    };
+    TextRef chosenText() const { return text_; }
+    void chooseText(TextRef t);
+    TextShape shapeOf(TextRef t) const;
+    QPointF textHandle() const; // where the chosen text is grabbed to turn it [px]
+    // Sheets mode places sheets of these settings
+    void setPrintSettings(PrintSettings *o) { print_ = o; }
+    int chosenSheet() const { return sheet_; }
+    void turnSheet();   // the chosen one, or the next one
+    void removeSheet();
     const ViewBox &box() const { return v_; }
     const QVector<PlacedLabel> &labels(); // current label layout
 
@@ -44,6 +60,13 @@ signals:
     void measureInfo(const QString &text);
     void selectionInfo(const QString &text, const QString &details); // empty = nothing selected
     void pointPicked(int point); // -1: clicked away from points
+    void leaderWanted(int point, bool on);
+    void textWanted(QPointF at);                     // click on a free place, file axes
+    void textEdit(MapView::TextRef t);
+    void textMoved(MapView::TextRef t, QPointF by);  // file axes
+    void textTurned(MapView::TextRef t, double by);  // degrees, counterclockwise as seen
+    void textRemoved(MapView::TextRef t);
+    void sheetsChanged();
     void missed(); // click in points mode away from any vertex
     void cursorAt(QPointF world, bool valid);
 
@@ -57,6 +80,8 @@ protected:
     void wheelEvent(QWheelEvent *) override;
     bool event(QEvent *) override;
     void contextMenuEvent(QContextMenuEvent *) override;
+    void mouseDoubleClickEvent(QMouseEvent *) override;
+    void keyPressEvent(QKeyEvent *) override;
 
 private:
     Session *s_;
@@ -83,6 +108,20 @@ private:
     QVector<int> marked_;
     std::optional<Found> found_;
     void idleCursor(QPointF at);
+
+    TextRef text_, hoverText_;
+    enum { None, Move, Turn } textDrag_ = None;
+    TextRef textAt(QPointF at) const;
+    double turned(QPointF to) const; // angle for the handle dragged to this place
+    void drawTexts(QPainter &p) const;
+
+    PrintSettings *print_ = nullptr;
+    int sheet_ = -1;
+    bool sheetDrag_ = false;
+    std::optional<QPointF> ghost_; // centre of the sheet a click would place
+    int sheetAt(QPointF at) const;
+    QPointF snapped(PrintSettings::Spot s, int skip) const; // edges stick to other sheets
+    void drawSheets(QPainter &p) const;
 
     void redraw();
     void resetMeasure();

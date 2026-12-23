@@ -638,7 +638,7 @@ private slots:
                 QVERIFY(std::abs(c.lightness() - w.palette().color(QPalette::WindowText).lightness()) < 10);
                 QVERIFY(a->toolTip().startsWith(QStringLiteral("<b>") + a->text().toHtmlEscaped()));
             }
-            QCOMPARE(n, 11);
+            QCOMPARE(n, 13);
         };
         for (const bool dark : {false, true}) {
             QPalette p = w.palette();
@@ -942,7 +942,7 @@ private slots:
         // the smallest dot, 0.1 mm, is still there on a 600 dpi printout
         w.session.setPointStyle({Session::PointStyle::Dot, 0.1, qRgb(0, 0, 0)});
         for (QDoubleSpinBox *b : w.findChildren<QDoubleSpinBox *>())
-            QCOMPARE(b->minimum(), 0.1);
+            QVERIFY(b->minimum() == 0.1 || b->suffix() == QStringLiteral(" %"));
         QImage tiny(60, 60, QImage::Format_RGB32);
         tiny.fill(Qt::white);
         QPainter tp(&tiny);
@@ -1040,6 +1040,293 @@ private slots:
         s.setHidesWithLines(false);
         QCOMPARE(s.visiblePoints().count(true), all);
         s.markSaved();
+    }
+
+    void changedTexts_data()
+    {
+        QTest::addColumn<QString>("file");
+        QTest::newRow("r12") << QStringLiteral("texts_r12");
+        QTest::newRow("r2010") << QStringLiteral("texts_r2010");
+    }
+    // Every kind of change looks the same after saving and reading the file again
+    void changedTexts()
+    {
+        QFETCH(QString, file);
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/%1.dxf").arg(file)), QString());
+        Session &s = w.session;
+        QFile f(s.path());
+        QVERIFY(f.open(QIODevice::ReadOnly));
+        const QString first = dir_.filePath("first.dxf");
+        QCOMPARE(w.saveDxf(first), QString());
+        QFile unchanged(first);
+        QVERIFY(unchanged.open(QIODevice::ReadOnly));
+        const QByteArray original = unchanged.readAll();
+        QVERIFY(std::abs(original.size() - f.size()) < 10); // at most the next free handle differs
+        const auto find = [&](const char *t) {
+            for (int i = 0; i < s.drawing().prims.size(); ++i)
+                if (s.drawing().prims[i].type == Prim::Text && s.drawing().prims[i].text.startsWith(QLatin1String(t)))
+                    return MapView::TextRef{-1, i};
+            return MapView::TextRef{};
+        };
+        const auto same = [&](const char *name) {
+            const QString out = dir_.filePath("texts.dxf");
+            const QString e = w.saveDxf(out);
+            if (!e.isEmpty())
+                return e;
+            const Drawing d = readDxfFile(out);
+            QVector<Prim> a, b;
+            for (const Prim &p : s.drawing().prims)
+                if (!s.drawing().isRemoved(p))
+                    a << p;
+            for (const Prim &p : d.prims)
+                b << p;
+            if (a.size() != b.size())
+                return QStringLiteral("%1: %2 zamiast %3 obiektów").arg(QLatin1String(name)).arg(b.size()).arg(a.size());
+            for (int i = 0; i < a.size(); ++i) {
+                const QPointF at = a[i].pts[0] - b[i].pts[0], dir = a[i].dir - b[i].dir;
+                if (a[i].text != b[i].text || std::hypot(at.x(), at.y()) > 1e-4 || std::hypot(dir.x(), dir.y()) > 1e-4 || std::abs(a[i].height - b[i].height) > 1e-6)
+                    return QStringLiteral("%1: „%2” i „%3”, odległość %4, kierunek %5").arg(QLatin1String(name), a[i].text.left(20), b[i].text.left(20)).arg(std::hypot(at.x(), at.y())).arg(std::hypot(dir.x(), dir.y()));
+            }
+            return QString();
+        };
+        QCOMPARE(same("bez zmian"), QString());
+        for (const char *t : {"lewy", "srodek", "prawy", "lustro", "pierwszy", "gruby"}) {
+            const auto ref = find(t);
+            if (!ref.valid()) {
+                QVERIFY(file.endsWith(QStringLiteral("r12")));
+                continue;
+            }
+            w.moveText(ref, {3.25, -1.5});
+            QCOMPARE(same("przesunięty"), QString());
+            w.turnText(ref, 25);
+            QCOMPARE(same("obrócony"), QString());
+            w.changeText(ref, QStringLiteral("%1 żółw {a}\\b").arg(QLatin1String(t)), 12.5, 0);
+            QCOMPARE(same("zmieniony"), QString());
+            QVERIFY(std::abs(std::atan2(map(w)->shapeOf(ref).dir.y(), map(w)->shapeOf(ref).dir.x()) * 180 / M_PI - 12.5) < 1e-6);
+        }
+        if (!qEnvironmentVariable("SHOTS").isEmpty()) {
+            const QString copy = qEnvironmentVariable("SHOTS") + u'/' + file + QStringLiteral("_zmiana.dxf");
+            QFile::remove(copy);
+            QFile::copy(dir_.filePath("texts.dxf"), copy);
+        }
+        w.removeText(find("prawy"));
+        QVERIFY(!find("prawy").valid() || s.drawing().isRemoved(s.drawing().prims[find("prawy").prim]));
+        QCOMPARE(same("usunięty"), QString());
+        // a changed text on a deleted or not exported layer goes with the layer
+        w.changeText(find("inny"), QStringLiteral("inny 2"), 0, 0);
+        const QString one = dir_.filePath("one_layer.dxf");
+        QCOMPARE(w.exportLayer(QStringLiteral("OPISY"), one), QString());
+        for (const Prim &p : readDxfFile(one).prims)
+            QVERIFY(!p.text.startsWith(QStringLiteral("inny")));
+        w.deleteLayer(QStringLiteral("INNE"));
+        QCOMPARE(same("usunięta warstwa"), QString());
+        // recovery, larger descriptions and undoing everything
+        Session copy;
+        copy.restore(s.toJson());
+        QCOMPARE(copy.drawing().prims[find("lewy").prim].text, s.drawing().prims[find("lewy").prim].text);
+        const double h = s.drawing().prims[find("lewy").prim].height;
+        s.setTextScale(1.5);
+        QVERIFY(std::abs(s.drawing().prims[find("lewy").prim].height - h * 1.5) < 1e-9);
+        while (s.canUndo())
+            s.undo();
+        QVERIFY(std::abs(s.drawing().prims[find("lewy").prim].height - h * 1.5) < 1e-9);
+        s.setTextScale(1);
+        const QString back = dir_.filePath("back.dxf");
+        QCOMPARE(w.saveDxf(back), QString());
+        QFile b(back);
+        QVERIFY(b.open(QIODevice::ReadOnly));
+        QCOMPARE(b.readAll(), original); // byte for byte
+        s.markSaved();
+    }
+
+    static MapView *map(MainWindow &w) { return w.findChild<MapView *>(); }
+
+    void notesOnMap()
+    {
+        MainWindow w;
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/../../examples/przylacze_energetyczne.dxf")), QString());
+        Session &s = w.session;
+        MapView *m = map(w);
+        m->fit();
+        m->setMode(MapView::Texts);
+        const QPoint c = m->rect().center() + QPoint(0, -m->height() / 3);
+        Note n;
+        n.text = QStringLiteral("h = 1,50\ndrugi wiersz");
+        n.at = s.toFile(m->box().toWorld(c));
+        n.mm = 5;
+        w.addNote(n);
+        QCOMPARE(s.state().notes.size(), 1);
+        QCOMPARE(m->chosenText().note, 0);
+        const auto press = [&](QPoint a, QPoint b) {
+            QTest::mousePress(m, Qt::LeftButton, {}, a);
+            QTest::mouseMove(m, (a + b) / 2);
+            QTest::mouseMove(m, b);
+            QTest::mouseRelease(m, Qt::LeftButton, {}, b);
+        };
+        const auto middle = [&] { return m->box().toScreen(textFrame(m->shapeOf({0, -1}), 0).boundingRect().center()).toPoint(); };
+        // drag, then turn by the handle to upright
+        const QPointF before = s.state().notes[0].at;
+        press(middle(), middle() + QPoint(30, 20));
+        const QPointF by = (s.state().notes[0].at - before) * m->box().scale;
+        QVERIFY2(std::hypot(by.x() - 30, by.y() + 20) < 0.01, qPrintable(QStringLiteral("%1 %2").arg(by.x()).arg(by.y())));
+        const QPoint pivot = m->box().toScreen(s.toWorld(s.state().notes[0].at)).toPoint(), handle = m->textHandle().toPoint();
+        const QPoint arm = handle - pivot;
+        press(handle, pivot + QPoint(arm.y(), -arm.x()));
+        QCOMPARE(s.state().notes[0].angle, 90.0);
+        // point numbers and a second look at the saved file
+        w.addAllVertices();
+        m->grab();
+        const QPolygonF frame = textFrame(m->shapeOf({0, -1}), 0);
+        for (const PlacedLabel &l : m->labels())
+            QVERIFY(!l.ok || !frame.intersects(QPolygonF(l.box)));
+        QTest::qWait(50);
+        shot(w, "17_texts.png");
+        const QString out = dir_.filePath("notes.dxf");
+        QCOMPARE(w.saveDxf(out), QString());
+        const Drawing d = readDxfFile(out);
+        QVector<Prim> t;
+        for (const Prim &p : d.prims)
+            if (d.layers[p.layer].name == Session::noteLayer())
+                t << p;
+        QCOMPARE(t.size(), 2);
+        QCOMPARE(t[1].text, QStringLiteral("drugi wiersz"));
+        QVERIFY(std::abs(t[0].height - 5 * s.sketchScale() / 1000.0) < 1e-6);
+        QVERIFY(std::abs(t[0].dir.y() - 1) < 1e-6);
+        const TextShape shape = m->shapeOf({0, -1});
+        QVERIFY(std::abs(s.toWorld(t[0].pts[0]).x() - (shape.at.x() + shape.height)) < 1e-4); // upright: rows go to the right
+        // hiding and deleting its layer
+        s.setLayerVisible(Session::noteLayer(), false);
+        QVERIFY(m->find(QStringLiteral("drugi")).isEmpty());
+        s.setLayerVisible(Session::noteLayer(), true);
+        QCOMPARE(m->find(QStringLiteral("drugi")).size(), 1);
+        // a text of the drawing: drag it and take it back
+        m->fit();
+        const auto ref = [&] {
+            for (int i = 0; i < s.drawing().prims.size(); ++i)
+                if (s.drawing().prims[i].text == QStringLiteral("124/1"))
+                    return MapView::TextRef{-1, i};
+            return MapView::TextRef{};
+        }();
+        const QPointF was = s.drawing().prims[ref.prim].pts[0];
+        const QPoint on = m->box().toScreen(textFrame(m->shapeOf(ref), 0).boundingRect().center()).toPoint();
+        press(on, on + QPoint(-25, 0));
+        QCOMPARE(m->chosenText().prim, ref.prim);
+        QVERIFY(std::abs((s.drawing().prims[ref.prim].pts[0].x() - was.x()) * m->box().scale + 25) < 0.01);
+        s.undo();
+        QCOMPARE(s.drawing().prims[ref.prim].pts[0], was);
+        // Delete removes the chosen one
+        QTest::mouseClick(m, Qt::LeftButton, {}, on);
+        QTest::keyClick(m, Qt::Key_Delete);
+        QVERIFY(s.drawing().isRemoved(s.drawing().prims[ref.prim]) && !m->chosenText().valid());
+        w.deleteLayer(Session::noteLayer());
+        QVERIFY(s.state().notes.isEmpty());
+        s.markSaved();
+    }
+
+    void leadersOff()
+    {
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        w.addAllVertices();
+        Session::State s = w.session.state();
+        s.points[1].moved = true;
+        s.points[1].label = {-14, 20};
+        w.session.apply(s);
+        const auto label = [&] { return layoutLabels(w.session, 1000, 2)[1]; };
+        const PlacedLabel with = label();
+        QVERIFY(with.ok && with.leader);
+        w.setLeaders({1}, false);
+        QVERIFY(label().ok && !label().leader);
+        QCOMPARE(label().box, with.box); // the number stays where it was
+        Session r;
+        r.restore(w.session.toJson());
+        QVERIFY(r.state().points[1].noLeader && !r.state().points[0].noLeader);
+        w.setLeaders({1}, true);
+        QVERIFY(label().leader);
+        w.session.markSaved();
+    }
+
+    void sheetsOnMap()
+    {
+        MainWindow w;
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        QCOMPARE(w.openFile(QStringLiteral(TEST_DATA "/../../examples/przylacze_energetyczne.dxf")), QString());
+        w.session.setSketch(250, 1.5);
+        MapView *m = map(w);
+        m->fit();
+        QAction *tool = nullptr;
+        for (QAction *a : w.findChild<QToolBar *>()->actions())
+            if (a->text() == QStringLiteral("Arkusze do wydruku"))
+                tool = a;
+        QVERIFY(tool);
+        tool->trigger();
+        QCOMPARE(m->mode(), MapView::Sheets);
+        PrintSettings &o = w.printSettings;
+        o.landscape = false;
+        const auto area = [&](int i) { return sheetArea(o, o.sheets[i], 250); };
+        const auto px = [&](QPointF world) { return m->box().toScreen(world).toPoint(); };
+        const QPoint c = m->rect().center() - QPoint(m->width() / 6, 0);
+        QTest::mouseClick(m, Qt::LeftButton, {}, c);
+        QCOMPARE(o.sheets.size(), 1);
+        QVERIFY(std::abs(area(0).width() - 190 * 0.25) < 1e-6 && std::abs(area(0).height() - 277 * 0.25) < 1e-6); // A4 without margins
+        // the second one sticks to the first: no gap and the same height
+        QTest::mouseClick(m, Qt::LeftButton, {}, px({area(0).right() + area(0).width() / 2, area(0).center().y()}) + QPoint(5, 4));
+        QCOMPARE(o.sheets.size(), 2);
+        QVERIFY(std::abs(area(1).left() - area(0).right()) < 1e-6 && std::abs(area(1).top() - area(0).top()) < 1e-6);
+        // a click on a sheet chooses it, dragging moves it, R turns it
+        QTest::mouseClick(m, Qt::LeftButton, {}, px(area(0).center()));
+        QCOMPARE(o.sheets.size(), 2);
+        QCOMPARE(m->chosenSheet(), 0);
+        QTest::keyClick(m, Qt::Key_R);
+        QVERIFY(o.sheets[0].landscape && !o.sheets[1].landscape);
+        const QPointF was = o.sheets[0].center;
+        const QPoint from = px(was - QPointF(area(0).width() / 3, 0));
+        QTest::mousePress(m, Qt::LeftButton, {}, from);
+        QTest::mouseMove(m, from + QPoint(-20, -20));
+        QTest::mouseMove(m, from + QPoint(-40, -45));
+        QTest::mouseRelease(m, Qt::LeftButton, {}, from + QPoint(-40, -45));
+        QVERIFY(o.sheets[0].center != was);
+        w.addAllVertices();
+        QTest::qWait(50);
+        shot(w, "18_sheets.png");
+        // every sheet is a page of its own size, showing its own place
+        o.footer = true;
+        o.table = true;
+        const QString pdf = qEnvironmentVariable("SHOTS", dir_.path()) + QStringLiteral("/sheets.pdf");
+        QPrinter pr(QPrinter::HighResolution);
+        pr.setOutputFormat(QPrinter::PdfFormat);
+        pr.setOutputFileName(pdf);
+        const PrintResult r = printSession(pr, w.session, w.points, o);
+        QVERIFY(r.pages >= 3);
+        QVERIFY(QFileInfo(pdf).size() > 5000);
+        PrintDialog d(w.session, w.points, o, {}, &w);
+        d.show();
+        auto *preview = d.findChild<SheetPreview *>();
+        preview->setPage(1);
+        QTest::qWait(50);
+        shot(d, "19_sheets_print.png");
+        const QPointF second = o.sheets[1].center, first = o.sheets[0].center;
+        QTest::mousePress(preview, Qt::LeftButton, {}, preview->rect().center());
+        QTest::mouseMove(preview, preview->rect().center() + QPoint(30, 0));
+        QTest::mouseRelease(preview, Qt::LeftButton, {}, preview->rect().center() + QPoint(30, 0));
+        QVERIFY(o.sheets[1].center.x() < second.x() && o.sheets[0].center == first);
+        d.close();
+        m->setFocus();
+        QTest::mouseClick(m, Qt::LeftButton, {}, px(o.sheets[1].center));
+        QCOMPARE(m->chosenSheet(), 1);
+        QTest::keyClick(m, Qt::Key_Delete);
+        QCOMPARE(o.sheets.size(), 1);
+        QVERIFY(w.session.state().added.isEmpty());
+        w.session.markSaved();
+        // another drawing starts without sheets
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        QVERIFY(w.printSettings.sheets.isEmpty());
     }
 
     void severalLayers()

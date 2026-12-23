@@ -1,8 +1,8 @@
 #pragma once
 #include "PointModel.h"
 #include "Render.h"
+#include "Sheets.h"
 #include <QDialog>
-#include <QPageSize>
 #include <QPixmap>
 #include <QPrinter>
 #include <optional>
@@ -13,32 +13,16 @@ class QLabel;
 class QLineEdit;
 class QPushButton;
 
-struct PrintSettings {
-    QString title = {};
-    QPageSize::PageSizeId paper = QPageSize::A4;
-    bool landscape = false;
-    std::optional<QPointF> center = {}; // drawing position at the middle of the map; empty = centred
-    bool labels = true;
-    bool frame = true;
-    bool footer = false;
-    bool table = false;
-};
-
 struct PrintResult {
     bool fits = true;
     int pages = 0;
     int crowded = 0; // labels with no free space
 };
 
-// Sheet geometry in millimetres.
-struct Sheet {
-    QRectF paper, page, map, foot;
-};
-Sheet sheetFor(const PrintSettings &o);
 QSizeF labelSafeArea(const Sheet &s); // map area minus room for labels near the edge
 
 void applyPage(QPrinter &pr, const PrintSettings &o);
-// Prints the map at the session's sketch scale, then the coordinate list if enabled.
+// Prints every sheet at the session's sketch scale, then the coordinate list if enabled.
 PrintResult printSession(QPrinter &pr, const Session &s, const PointModel &pts, const PrintSettings &o);
 
 // Shows one sheet. The drawing on the map sheet can be dragged.
@@ -90,12 +74,14 @@ private:
     PrintSettings &o_;
     SheetPreview *preview_;
     QLineEdit *title_;
-    QComboBox *paper_, *orient_, *scale_;
+    QComboBox *paper_, *orient_, *scale_, *range_;
+    QPushButton *fit_, *middle_;
     QCheckBox *labels_, *frame_, *footer_, *table_;
     QLabel *info_, *pageInfo_;
     QPushButton *prev_, *next_;
 
     void readControls();
+    PrintSettings chosen() const; // all sheets or only the one in the preview
     void applyScale();
     void showScale();
     void update();
