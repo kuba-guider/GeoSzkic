@@ -50,6 +50,7 @@ qt_add_resources(geoui icons PREFIX /icons BASE src/ui/icons FILES
   src/ui/icons/lines.png
   src/ui/icons/fit.png
   src/ui/icons/lengths.png
+  src/ui/icons/search.png
   src/ui/icons/undo.png
   src/ui/icons/redo.png
   src/ui/icons/print.png)

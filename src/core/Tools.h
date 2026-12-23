@@ -30,6 +30,9 @@ private:
 
 // Vertices of the given objects in outline order, without duplicates.
 QVector<Vertex> collectVertices(const Drawing &d, const QVector<int> &prims);
+// For every point the layers whose objects it lies on: indices into Drawing::layers,
+// or Drawing::layers.size() + n for added[n]. Descriptions do not count.
+QVector<QVector<int>> layersAtPoints(const Drawing &d, const QVector<AddedLayer> &added, const QVector<SurveyPoint> &pts);
 // The next free point number.
 QString nextNumber(const QVector<SurveyPoint> &pts, const QString &prefix, int start);
 void addPoints(QVector<SurveyPoint> &pts, const QVector<Vertex> &v, const QString &prefix, int start, int *added);

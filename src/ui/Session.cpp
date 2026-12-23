@@ -2,6 +2,7 @@
 #include "DxfReader.h"
 #include "Labels.h"
 #include "Tools.h"
+#include <QCollator>
 #include <QJsonArray>
 #include <algorithm>
 
@@ -24,6 +25,8 @@ void Session::load(const QString &path)
     selected_.clear();
     selectedPrims_.clear();
     hidden_.clear();
+    touching_.reset();
+    before_.reset();
     modified_ = false;
     // Guess the coordinate system from the median position of all objects
     QVector<double> xs, ys;
@@ -55,6 +58,7 @@ void Session::apply(State s)
         undo_.removeFirst();
     redo_.clear();
     state_ = std::move(s);
+    touching_.reset();
     syncRemoved();
     modified_ = true;
     ++version_;
@@ -67,6 +71,7 @@ void Session::undo()
         return;
     redo_.push_back(state_);
     state_ = undo_.takeLast();
+    touching_.reset();
     syncRemoved();
     modified_ = true;
     ++version_;
@@ -79,6 +84,7 @@ void Session::redo()
         return;
     undo_.push_back(state_);
     state_ = redo_.takeLast();
+    touching_.reset();
     syncRemoved();
     modified_ = true;
     ++version_;
@@ -140,8 +146,104 @@ void Session::setLayerVisible(const QString &name, bool on)
     emit viewChanged();
 }
 
+void Session::setPointStyle(const PointStyle &p)
+{
+    pointStyle_ = p;
+    ++version_; // numbers keep off the marker
+    emit viewChanged();
+}
+
+QString Session::LayerInfo::label() const
+{
+    QStringList info;
+    if (added)
+        info << QStringLiteral("nowa");
+    if (objects || !added)
+        info << QString::number(objects);
+    if (points)
+        info << QStringLiteral("punkty: ") + QString::number(points);
+    return name + QStringLiteral(" (") + info.join(QStringLiteral(", ")) + u')';
+}
+
+QVector<Session::LayerInfo> Session::layerList() const
+{
+    QHash<QString, int> count; // points per layer
+    for (const SurveyPoint &p : state_.points)
+        ++count[p.layer.toUpper()];
+    QVector<LayerInfo> r;
+    QSet<QString> listed;
+    const auto add = [&](const QString &name, QRgb color, bool added, int objects) {
+        const QString key = name.toUpper();
+        if (listed.contains(key))
+            return;
+        listed.insert(key);
+        r.push_back({name, color, added, objects, count.value(key)});
+    };
+    for (const AddedLayer &l : state_.added)
+        add(l.name, l.color, true, int(l.segs.size()));
+    for (const SurveyPoint &p : state_.points)
+        if (!listed.contains(p.layer.toUpper()) && !ownsLayer(p.layer))
+            add(p.layer, pointStyle_.color, true, 0);
+    for (const Layer &l : drawing_.layers)
+        if (!l.removed && (l.count || count.contains(l.name.toUpper())))
+            add(l.name, l.color, false, l.count);
+    QCollator order{QLocale(QLocale::Polish)};
+    order.setNumericMode(true); // 2 before 10
+    order.setCaseSensitivity(Qt::CaseInsensitive);
+    std::stable_sort(r.begin(), r.end(), [&](const LayerInfo &a, const LayerInfo &b) { return order.compare(a.name, b.name) < 0; });
+    return r;
+}
+
+void Session::showOnly(const QStringList &names)
+{
+    const QVector<LayerInfo> all = layerList();
+    if (!before_) {
+        QSet<QString> hidden;
+        for (const LayerInfo &l : all)
+            if (!layerVisible(l.name))
+                hidden.insert(l.name.toUpper());
+        before_ = hidden;
+    }
+    const std::optional<QSet<QString>> keep = before_;
+    setAllVisible(false);
+    for (const QString &n : names) {
+        if (ownsLayer(n))
+            drawing_.layers[drawing_.findLayer(n)].visible = true;
+        else
+            hidden_.remove(n.toUpper());
+    }
+    // the points of the chosen lines stay with them
+    for (const LayerInfo &l : all)
+        if (withLines_ && l.points && !l.objects && !(keep && keep->contains(l.name.toUpper()))) {
+            hidden_.remove(l.name.toUpper());
+            if (ownsLayer(l.name))
+                drawing_.layers[drawing_.findLayer(l.name)].visible = true;
+        }
+    before_ = keep;
+    onlyPoints_ = std::any_of(all.cbegin(), all.cend(), [&](const LayerInfo &l) { return l.points && !l.objects && names.contains(l.name, Qt::CaseInsensitive); });
+    ++version_;
+    emit viewChanged();
+}
+
+void Session::restoreVisible()
+{
+    if (!before_)
+        return;
+    const QSet<QString> hidden = *before_;
+    setAllVisible(true);
+    for (Layer &l : drawing_.layers)
+        l.visible = !hidden.contains(l.name.toUpper());
+    for (const LayerInfo &l : layerList())
+        if (!ownsLayer(l.name) && hidden.contains(l.name.toUpper()))
+            hidden_.insert(l.name.toUpper());
+    dropHiddenSelection();
+    ++version_;
+    emit viewChanged();
+}
+
 void Session::setAllVisible(bool on)
 {
+    before_.reset();
     for (Layer &l : drawing_.layers)
         l.visible = on;
     hidden_.clear();
@@ -156,14 +258,15 @@ void Session::setAllVisible(bool on)
     emit viewChanged();
 }
 
-void Session::deleteLayer(const QString &name)
+void Session::deleteLayers(const QStringList &names)
 {
-    const auto same = [&](const QString &n) { return n.compare(name, Qt::CaseInsensitive) == 0; };
+    const auto among = [&](const QString &n) { return names.contains(n, Qt::CaseInsensitive); };
     State s = state_;
-    s.points.removeIf([&](const SurveyPoint &p) { return same(p.layer); });
-    s.added.removeIf([&](const AddedLayer &l) { return same(l.name); });
-    if (ownsLayer(name))
-        s.removed.insert(name.toUpper());
+    s.points.removeIf([&](const SurveyPoint &p) { return among(p.layer); });
+    s.added.removeIf([&](const AddedLayer &l) { return among(l.name); });
+    for (const QString &n : names)
+        if (ownsLayer(n))
+            s.removed.insert(n.toUpper());
     apply(std::move(s));
 }
 
@@ -178,7 +281,29 @@ QVector<bool> Session::visiblePoints() const
             it = known.insert(p.layer, layerVisible(p.layer));
         r.push_back(*it);
     }
+    if (!withLines_ || (before_ && onlyPoints_))
+        return r;
+    QVector<bool> on; // by the indices of layersAtPoints()
+    for (const Layer &l : drawing_.layers)
+        on.push_back(l.visible);
+    for (const AddedLayer &l : state_.added)
+        on.push_back(layerVisible(l.name));
+    if (!on.contains(false))
+        return r;
+    if (!touching_)
+        touching_ = layersAtPoints(drawing_, state_.added, state_.points);
+    for (qsizetype i = 0; i < r.size(); ++i) {
+        const QVector<int> &at = (*touching_)[i];
+        r[i] = r[i] && ((at.isEmpty() && !before_) || std::any_of(at.cbegin(), at.cend(), [&](int l) { return on[l]; }));
+    }
     return r;
+}
+
+void Session::setHidesWithLines(bool on)
+{
+    withLines_ = on;
+    ++version_;
+    emit viewChanged();
 }
 
 void Session::syncRemoved()

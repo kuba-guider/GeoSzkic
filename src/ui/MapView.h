@@ -2,6 +2,7 @@
 #include "Measure.h"
 #include "Render.h"
 #include <QPixmap>
+#include <QPolygonF>
 #include <QWidget>
 #include <memory>
 #include <optional>
@@ -22,8 +23,17 @@ public:
     };
     const QVector<Leg> &legs() const { return legs_; }
     double measured() const;
-    // Selects every line of a layer and shows their total length; returns an error message
-    QString selectLayer(const QString &name);
+    // Selects every line of the layers and shows their total length; returns an error message
+    QString selectLayers(const QStringList &names);
+    // Points marked in the table; one point outside the view is brought into it
+    void setMarked(const QVector<int> &points, bool bringIntoView);
+    // Texts of the drawing and point numbers containing the given words
+    struct Found {
+        QPolygonF frame;    // around the text, in display axes
+        double height = 0;  // of the text [m]
+    };
+    QVector<Found> find(const QString &words, int *hidden = nullptr) const;
+    void showFound(const std::optional<Found> &f);
     const ViewBox &box() const { return v_; }
     const QVector<PlacedLabel> &labels(); // current label layout
 
@@ -33,6 +43,7 @@ signals:
     void labelReset(int point);
     void measureInfo(const QString &text);
     void selectionInfo(const QString &text, const QString &details); // empty = nothing selected
+    void pointPicked(int point); // -1: clicked away from points
     void missed(); // click in points mode away from any vertex
     void cursorAt(QPointF world, bool valid);
 
@@ -68,6 +79,9 @@ private:
     QPointF grabOffset_;    // label centre minus cursor [m]
 
     int labelAt(QPointF at) const;
+    int pointAt(QPointF at) const;
+    QVector<int> marked_;
+    std::optional<Found> found_;
     void idleCursor(QPointF at);
 
     void redraw();

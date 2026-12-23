@@ -8,6 +8,7 @@
 #include <QFormLayout>
 #include <QLabel>
 #include <QLineEdit>
+#include <QListWidget>
 #include <QMessageBox>
 #include <QMouseEvent>
 #include <QPrintDialog>
@@ -33,13 +34,14 @@ void drawMap(QPainter &p, double k, const Session &s, const PrintSettings &o, co
     RenderStyle st;
     st.line = std::max(0.18 * k, minLine);
     st.added = std::max(0.35 * k, minLine * 1.5);
-    st.point = 0.7 * k;
+    st.point = s.pointStyle().mm / 2 * k;
     st.minText = 0.5 * k;
     st.selection = false;
     st.maxLabels = 1 << 30;
+    st.minLabel = 0; // on paper every number counts, however small
     if (o.labels) {
         st.labels = &labels;
-        st.labelHeight = labelSize(s.sketchScale(), s.labelMm()).height;
+        st.labelHeight = labelSize(s, s.sketchScale(), s.labelMm()).height;
     }
     p.setRenderHint(QPainter::Antialiasing);
     renderDrawing(p, s, v, st);
@@ -93,11 +95,11 @@ struct ListLayout {
         cols = std::max(1, int(sh.page.width() / (pts.header().size() > 3 ? 95 : 85)));
         colW = (sh.page.width() - (cols - 1) * gap) / cols;
         rows = std::max(1, int((sh.page.height() - top) / rowH) - 1);
-        pages = (pts.rowCount() + rows * cols - 1) / (rows * cols);
+        pages = (int(pts.visibleRows().size()) + rows * cols - 1) / (rows * cols);
     }
 };
 
-int pageCount(const PointModel &pts, const PrintSettings &o) { return 1 + (o.table && pts.rowCount() ? ListLayout(sheetFor(o), pts).pages : 0); }
+int pageCount(const PointModel &pts, const PrintSettings &o) { return 1 + (o.table && !pts.visibleRows().isEmpty() ? ListLayout(sheetFor(o), pts).pages : 0); }
 
 void drawList(QPainter &p, double k, const Session &s, const PointModel &pts, const PrintSettings &o, const Sheet &sh, int pg)
 {
@@ -105,7 +107,8 @@ void drawList(QPainter &p, double k, const Session &s, const PointModel &pts, co
     const ListLayout l(sh, pts);
     const QRectF &page = sh.page;
     const QStringList head = pts.header();
-    const int n = pts.rowCount();
+    const QVector<int> shown = pts.visibleRows();
+    const int n = int(shown.size());
     p.setRenderHint(QPainter::Antialiasing);
     p.setPen(Qt::black);
     text(page.left(), page.top() + 4, QStringLiteral("Wykaz współrzędnych: %1").arg(o.title), 3.2);
@@ -129,7 +132,7 @@ void drawList(QPainter &p, double k, const Session &s, const PointModel &pts, co
             break;
         line(0, head, true);
         for (int r = 0; r < l.rows && first + r < n; ++r)
-            line(r + 1, pts.row(first + r), false);
+            line(r + 1, pts.row(shown[first + r]), false);
     }
 }
 
@@ -358,7 +361,7 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     form->addRow(QStringLiteral("Układ strony"), orient_);
     form->addRow(QStringLiteral("Skala"), scale_);
     form->addRow(fitBtn);
-    auto *hint = new QLabel(QStringLiteral("Złap rysunek w podglądzie i przesuń go na arkuszu."));
+    auto *hint = new QLabel(QStringLiteral("Rysunek w podglądzie można przesuwać."));
     hint->setWordWrap(true);
     form->addRow(hint);
     form->addRow(centerBtn);
@@ -374,7 +377,19 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     auto *left = new QVBoxLayout;
     left->addLayout(form);
     left->addWidget(info_);
-    left->addStretch();
+    left->addWidget(new QLabel(QStringLiteral("Drukowane warstwy")));
+    auto *layers = new QListWidget;
+    layers->setMinimumHeight(90);
+    for (const Session::LayerInfo &l : s.layerList()) {
+        auto *i = new QListWidgetItem(l.name, layers);
+        i->setFlags(Qt::ItemIsEnabled | Qt::ItemIsUserCheckable);
+        i->setCheckState(s.layerVisible(l.name) ? Qt::Checked : Qt::Unchecked);
+    }
+    connect(layers, &QListWidget::itemChanged, this, [this](QListWidgetItem *i) {
+        s_.setLayerVisible(i->text(), i->checkState() == Qt::Checked);
+        update();
+    });
+    left->addWidget(layers, 1);
     left->addWidget(printBtn);
     left->addWidget(pdfBtn);
     left->addWidget(closeBtn);
