@@ -13,6 +13,7 @@ class QDoubleSpinBox;
 class QLabel;
 class QLineEdit;
 class QPushButton;
+class QSpinBox;
 
 struct PrintResult {
     bool fits = true;
@@ -73,6 +74,7 @@ class PrintDialog : public QDialog {
 public:
     // The settings outlive the dialog, so reopening it keeps the chosen position.
     PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QPointF viewCenter, QWidget *parent = nullptr);
+    void savePdfAs(const QString &path);
 
 private:
     Session &s_;
@@ -82,7 +84,8 @@ private:
     QLineEdit *title_;
     QComboBox *paper_, *orient_, *scale_, *range_;
     QPushButton *fit_, *middle_;
-    QCheckBox *labels_, *frame_, *table_;
+    QCheckBox *labels_, *frame_, *table_, *numbers_;
+    QSpinBox *first_;
     QComboBox *foot_;
     QDoubleSpinBox *space_;
     QLabel *info_, *pageInfo_;

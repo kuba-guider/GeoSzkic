@@ -1,4 +1,5 @@
 #include "MainWindow.h"
+#include "Fold.h"
 #include <QAction>
 #include <QActionGroup>
 #include <QApplication>
@@ -188,6 +189,13 @@ MainWindow::MainWindow()
     connect(map_, &MapView::numberBack, this, &MainWindow::numberBack);
     connect(start_, &QSpinBox::valueChanged, this, &MainWindow::startNumbering);
     connect(prefix_, &QLineEdit::textChanged, this, &MainWindow::startNumbering);
+    connect(map_, &MapView::orderingChanged, this, [this] {
+        showSheets();
+        if (map_->ordering())
+            statusBar()->showMessage(QStringLiteral("Kliknij arkusz, który ma mieć numer %1. Prawy przycisk cofa.").arg(map_->ordered() + (printSettings.numbers ? printSettings.first : 1)));
+        else
+            statusBar()->clearMessage();
+    });
     connect(map_, &MapView::missed, this, [this] { say(QStringLiteral("Kliknij bliżej załamania linii. Niebieski kwadrat pokazuje, co zostanie wybrane.")); });
     connect(map_, &MapView::cursorAt, this, [this](QPointF w, bool ok) {
         cursor_->setText(ok ? QStringLiteral("X: %1   Y: %2").arg(w.y(), 0, 'f', 2).arg(w.x(), 0, 'f', 2) : QString());
@@ -203,6 +211,8 @@ MainWindow::MainWindow()
         sheetsAt_ = session.sketchScale();
         printSettings.title = QFileInfo(session.path()).completeBaseName();
         const QRectF b = session.visibleBox();
+        printSettings.numbers = QSettings().value(QStringLiteral("print/numbers"), false).toBool();
+        printSettings.first = std::clamp(QSettings().value(QStringLiteral("print/first"), 1).toInt(), 1, 9999);
         // the paper chosen last time; until then the orientation follows the drawing
         const QSettings last;
         if (const int paper = last.value(QStringLiteral("print/paper"), int(printSettings.paper)).toInt(); sheetPaper_->findData(paper) >= 0)
@@ -560,6 +570,11 @@ QWidget *MainWindow::buildSheets()
     l->addStretch();
     second->addWidget(sheetInfo_);
     second->addStretch();
+    sheetOrder_ = new QPushButton(QStringLiteral("Ustaw kolejność"));
+    sheetOrder_->setCheckable(true);
+    sheetOrder_->setToolTip(QStringLiteral("Klikaj arkusze w takiej kolejności, w jakiej mają się wydrukować. Prawy przycisk cofa."));
+    connect(sheetOrder_, &QPushButton::clicked, this, [this](bool on) { on ? map_->startOrdering() : map_->stopOrdering(); });
+    second->addWidget(sheetOrder_);
     second->addWidget(clear);
     second->addWidget(print);
     const auto foot = [this] {
@@ -621,6 +636,8 @@ void MainWindow::showSheets()
     if (sheetScale_->findData(session.sketchScale()) < 0)
         sheetScale_->addItem(QStringLiteral("1:%1").arg(session.sketchScale()), session.sketchScale());
     sheetScale_->setCurrentIndex(sheetScale_->findData(session.sketchScale()));
+    sheetOrder_->setEnabled(printSettings.sheets.size() > 1);
+    sheetOrder_->setChecked(map_->ordering());
     sheetInfo_->setText(QStringLiteral("Arkusze: %1").arg(printSettings.sheets.size()));
 }
 
@@ -641,6 +658,10 @@ void MainWindow::openPrint()
     PrintDialog(session, points, printSettings, map_->box().center, this).exec();
     if (printSettings.paper != before.paper)
         QSettings().setValue(QStringLiteral("print/paper"), int(printSettings.paper));
+    if (printSettings.numbers != before.numbers || printSettings.first != before.first) {
+        QSettings().setValue(QStringLiteral("print/numbers"), printSettings.numbers);
+        QSettings().setValue(QStringLiteral("print/first"), printSettings.first);
+    }
     if (printSettings.landscape != before.landscape)
         QSettings().setValue(QStringLiteral("print/landscape"), printSettings.landscape);
     fillLayers(); // layers can be switched there too
@@ -930,44 +951,18 @@ QWidget *MainWindow::buildPoints()
     labelMm_->setToolTip(QStringLiteral("Wysokość numerów na papierze"));
     // A section that can be folded away; it stays that way the next time. key: name in the settings
     const auto group = [l](const QString &name, const QString &key) {
-        auto *head = new QToolButton;
-        head->setText(u' ' + name);
-        head->setCheckable(true);
-        head->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-        head->setAutoRaise(true);
-        head->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); // the whole row can be clicked
-        head->setToolTip(QStringLiteral("Zwiń lub rozwiń"));
-        head->setStyleSheet(QStringLiteral("QToolButton { border: none; border-radius: 4px; padding: 3px 2px; text-align: left }"
-                                           "QToolButton:hover { background: rgba(128, 128, 128, 60) }"));
-        QFont bold = QApplication::font();
-        bold.setBold(true);
-        head->setFont(bold);
-        head->setIconSize(QSize(10, 10));
         auto *box = new QVBoxLayout; // the name close to its frame
         box->setSpacing(0);
-        box->addWidget(head);
         l->addLayout(box);
         auto *g = new QFrame;
         g->setObjectName(QStringLiteral("section"));
         g->setStyleSheet(QStringLiteral("#section { border: 1px solid rgba(128, 128, 128, 90); border-radius: 6px; background: rgba(128, 128, 128, 22) }"));
-        const auto fold = [head, g](bool open) {
-            head->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
-            g->setVisible(open);
-        };
-        const QString setting = QStringLiteral("panel/") + key;
-        const bool open = QSettings().value(setting, true).toBool();
-        connect(head, &QToolButton::toggled, g, [fold, setting](bool on) {
-            fold(on);
-            QSettings().setValue(setting, on);
-        });
         auto *f = new QFormLayout(g);
         f->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
         f->setContentsMargins(8, 6, 8, 6);
         f->setVerticalSpacing(5);
+        box->addWidget(foldHead(name, key, g));
         box->addWidget(g);
-        const QSignalBlocker quiet(head);
-        head->setChecked(open);
-        fold(open);
         return f;
     };
     outCrs_->setSizeAdjustPolicy(QComboBox::AdjustToContents);

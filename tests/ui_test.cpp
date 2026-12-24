@@ -1,6 +1,13 @@
 #include "DxfReader.h"
 #include "MainWindow.h"
 #include "PrintDialog.h"
+#include <QAbstractButton>
+#include <QDesktopServices>
+#include <QMessageBox>
+#include <QTimer>
+#include <QUrl>
+#include <QCheckBox>
+#include <QSpinBox>
 #include <QToolButton>
 #include <QScreen>
 #include <QSplitter>
@@ -28,6 +35,11 @@ class UiTest : public QObject {
             w.grab().save(d + u'/' + QLatin1String(n));
     }
     static QString data(const char *n) { return QStringLiteral(TEST_DATA "/") + QLatin1String(n); }
+
+    QUrl opened_;
+
+public slots:
+    void catchUrl(const QUrl &u) { opened_ = u; }
 
 private slots:
     void initTestCase()
@@ -1742,6 +1754,202 @@ private slots:
         // another drawing starts without sheets
         QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
         QVERIFY(w.printSettings.sheets.isEmpty());
+    }
+
+    void sheetOrder()
+    {
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        MapView *m = map(w);
+        for (QAction *a : w.actions())
+            if (a->text() == QStringLiteral("Arkusze do wydruku"))
+                a->trigger();
+        QCOMPARE(m->mode(), MapView::Sheets);
+        w.session.setSketch(250, w.session.labelMm());
+        PrintSettings &o = w.printSettings;
+        o.numbers = true;
+        o.first = 3;
+        const QPointF c = w.session.visibleBox().center();
+        const QVector<QPointF> at{c + QPointF(-50, 0), c, c + QPointF(50, 0), c + QPointF(0, 80)};
+        for (const QPointF &p : at)
+            o.sheets.push_back({p, false});
+        m->fit();
+        const auto click = [&](QPointF p, Qt::MouseButton b = Qt::LeftButton) { QTest::mouseClick(m, b, {}, m->box().toScreen(p).toPoint()); };
+        const auto is = [&](const QVector<int> &want) {
+            for (qsizetype i = 0; i < want.size(); ++i)
+                if (o.sheets.size() != want.size() || o.sheets[i].center != at[want[i]])
+                    return false;
+            return true;
+        };
+        // one place earlier or later
+        click(at[2]);
+        QCOMPARE(m->chosenSheet(), 2);
+        m->shiftSheet(-1);
+        QVERIFY(is({0, 2, 1, 3}));
+        QCOMPARE(m->chosenSheet(), 1);
+        m->shiftSheet(1);
+        m->shiftSheet(1);
+        m->shiftSheet(1); // the last one stays last
+        QVERIFY(is({0, 1, 3, 2}));
+        m->shiftSheet(-1);
+        QVERIFY(is({0, 1, 2, 3}));
+        // by clicking
+        QPushButton *button = nullptr;
+        for (QPushButton *b : w.findChildren<QPushButton *>())
+            if (b->text() == QStringLiteral("Ustaw kolejność"))
+                button = b;
+        QVERIFY(button);
+        m->startOrdering();
+        QVERIFY(m->ordering() && button->isChecked());
+        QVERIFY(w.statusBar()->currentMessage().contains(QStringLiteral("numer 3")));
+        click(at[3]);
+        QVERIFY(is({3, 0, 1, 2}));
+        click(at[3]); // has its place already
+        click(c + QPointF(300, 300)); // no new sheet either
+        QVERIFY(is({3, 0, 1, 2}));
+        click(at[2]);
+        QVERIFY(is({3, 2, 0, 1}));
+        shot(w, "sheet_order.png");
+        click(at[0], Qt::RightButton);
+        QVERIFY(is({3, 0, 1, 2}));
+        click(at[2]);
+        click(at[1]);
+        QVERIFY(is({3, 2, 1, 0}));
+        QVERIFY(!m->ordering() && !button->isChecked()); // the last one is known
+        // Esc ends only the ordering
+        button->click();
+        QVERIFY(m->ordering());
+        click(at[0]);
+        QTest::keyClick(m, Qt::Key_Escape);
+        QVERIFY(!m->ordering());
+        QCOMPARE(m->mode(), MapView::Sheets);
+        QVERIFY(is({0, 3, 2, 1}));
+        button->click();
+        w.session.markSaved();
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        QVERIFY(!m->ordering() && !button->isEnabled());
+    }
+
+    void openedPdf_data()
+    {
+        QTest::addColumn<bool>("open");
+        QTest::newRow("ok") << false;
+        QTest::newRow("open") << true;
+    }
+    void openedPdf()
+    {
+        QFETCH(bool, open);
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        PrintDialog d(w.session, w.points, w.printSettings, {}, &w);
+        d.show();
+        opened_.clear();
+        QDesktopServices::setUrlHandler(QStringLiteral("file"), this, "catchUrl");
+        const QString path = dir_.filePath(QStringLiteral("zapis ąę %1.pdf").arg(open));
+        bool found = false;
+        QTimer::singleShot(200, this, [&] {
+            auto *box = qobject_cast<QMessageBox *>(QApplication::activeModalWidget());
+            if (!box)
+                return;
+            for (QAbstractButton *b : box->buttons())
+                if (b->text() == (open ? QStringLiteral("Otwórz PDF") : QStringLiteral("OK"))) {
+                    found = true;
+                    return b->click();
+                }
+            box->close();
+        });
+        d.savePdfAs(path);
+        QDesktopServices::unsetUrlHandler(QStringLiteral("file"));
+        QVERIFY(found);
+        QVERIFY(QFileInfo(path).size() > 1000);
+        QCOMPARE(opened_, open ? QUrl::fromLocalFile(path) : QUrl());
+    }
+
+    void pageNumbers()
+    {
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        w.addAllVertices();
+        PrintSettings &o = w.printSettings;
+        QVERIFY(!o.numbers);
+        const QPointF c = w.session.visibleBox().center();
+        o.sheets = {{c - QPointF(50, 0), false}, {c + QPointF(50, 0), true}};
+        o.table = true;
+        PrintDialog d(w.session, w.points, o, {}, &w);
+        d.show();
+        auto *preview = d.findChild<SheetPreview *>();
+        QCheckBox *on = nullptr;
+        for (QCheckBox *b : d.findChildren<QCheckBox *>())
+            if (b->text() == QStringLiteral("Numeruj strony od"))
+                on = b;
+        auto *first = d.findChild<QSpinBox *>();
+        QVERIFY(on && first && !first->isEnabled());
+        // dark pixels in the margin above the frame: in the middle and elsewhere
+        const auto ink = [&](int page, int *beside = nullptr) {
+            preview->setPage(page);
+            QCoreApplication::processEvents();
+            const QImage i = preview->grab().toImage();
+            const double k = preview->pixelsPerMm(), r = i.devicePixelRatio();
+            const QSizeF z = sheetFor(o.at(page)).paper.size() * k;
+            const QPointF from((preview->width() - z.width()) / 2, (preview->height() - z.height()) / 2);
+            int n = 0;
+            for (int y = int((from.y() + 4.5 * k) * r); y < int((from.y() + 9 * k) * r); ++y)
+                for (int x = int((from.x() + 3 * k) * r); x < int((from.x() + z.width() - 3 * k) * r); ++x)
+                    if (i.pixelColor(x, y).lightness() < 128)
+                        std::abs(x / r - from.x() - z.width() / 2) < 12 * k ? ++n : beside ? ++*beside : 0;
+            return n;
+        };
+        const QRectF map = sheetFor(o.at(0)).map;
+        QCOMPARE(ink(0), 0);
+        on->click();
+        QVERIFY(first->isEnabled());
+        first->setValue(3);
+        QVERIFY(o.numbers);
+        QCOMPARE(o.first, 3);
+        int beside = 0;
+        for (const int page : {0, 1, 2}) // both sheets and the coordinate list
+            QVERIFY2(ink(page, &beside) > 3, qPrintable(QString::number(page)));
+        QCOMPARE(beside, 0);
+        QCOMPARE(sheetFor(o.at(0)).map, map); // takes no place from the drawing
+        shot(d, "page_numbers.png");
+        // the list of layers can be folded away, and stays so
+        const auto fold = [](PrintDialog &p) {
+            for (QToolButton *b : p.findChildren<QToolButton *>())
+                if (b->text().trimmed() == QStringLiteral("Drukowane warstwy"))
+                    return b;
+            return static_cast<QToolButton *>(nullptr);
+        };
+        QVERIFY(fold(d) && d.findChild<QListWidget *>()->isVisible());
+        const int formAt = on->y();
+        QTest::mouseClick(fold(d), Qt::LeftButton);
+        QCoreApplication::processEvents();
+        QVERIFY(!d.findChild<QListWidget *>()->isVisible());
+        QVERIFY(std::abs(on->y() - formAt) < 5); // the rest does not move
+        shot(d, "print_folded.png");
+        {
+            PrintDialog again(w.session, w.points, o, {}, &w);
+            again.show();
+            QVERIFY(!again.findChild<QListWidget *>()->isVisible());
+            QTest::mouseClick(fold(again), Qt::LeftButton);
+            QVERIFY(again.findChild<QListWidget *>()->isVisible());
+        }
+        const PrintSettings back = printSettingsFrom(toJson(o));
+        QVERIFY(back.numbers && back.first == 3);
+        QVERIFY(!printSettingsFrom({}).numbers && printSettingsFrom({}).first == 1); // older projects
+        QPrinter pr(QPrinter::HighResolution);
+        pr.setOutputFormat(QPrinter::PdfFormat);
+        pr.setOutputFileName(qEnvironmentVariable("SHOTS", dir_.path()) + QStringLiteral("/page_numbers.pdf"));
+        QCOMPARE(printSession(pr, w.session, w.points, o).pages, 3);
+        d.close();
+        // the next drawing starts with the same choice
+        QSettings().setValue(QStringLiteral("print/numbers"), true);
+        QSettings().setValue(QStringLiteral("print/first"), 5);
+        w.session.markSaved();
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        QVERIFY(w.printSettings.numbers && w.printSettings.first == 5);
     }
 
     // What is visible of every object, for comparing drawings

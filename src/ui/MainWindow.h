@@ -119,6 +119,7 @@ private:
     QDoubleSpinBox *sheetSpace_;
     int sheetsAt_ = 0; // scale the sheets were last arranged for
     QLabel *sheetInfo_;
+    QPushButton *sheetOrder_;
     QDoubleSpinBox *textScale_;
     double noteMm_ = 2, noteAngle_ = 0; // of the last note
     QLineEdit *searchText_;

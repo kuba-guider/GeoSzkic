@@ -22,6 +22,8 @@ struct PrintSettings {
     bool footer = false;                // our own title block at the bottom
     double space = 0;                   // without it: empty place at the bottom for another one [mm]
     bool table = false;
+    bool numbers = false;               // page numbers above the frame
+    int first = 1;                      // number of the first page
     QVector<Spot> sheets = {};          // empty = one sheet at `center`
 
     int maps() const { return sheets.isEmpty() ? 1 : int(sheets.size()); }

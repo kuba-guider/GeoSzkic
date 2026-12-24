@@ -45,6 +45,7 @@ MapView::MapView(Session *s, QWidget *parent) : QWidget(parent), s_(s)
     };
     connect(s, &Session::changed, this, gone);
     connect(s, &Session::viewChanged, this, gone);
+    connect(s, &Session::loaded, this, &MapView::stopOrdering);
     connect(s, &Session::loaded, this, &MapView::fit);
     connect(s, &Session::changed, this, &MapView::redraw);
     connect(s, &Session::viewChanged, this, &MapView::redraw);
@@ -57,6 +58,7 @@ void MapView::setMode(Mode m)
         dirty_ = true;
     }
     mode_ = m;
+    stopOrdering();
     snap_.reset();
     ghost_.reset();
     text_ = hoverText_ = {};
@@ -508,6 +510,8 @@ void MapView::mousePressEvent(QMouseEvent *e)
         return undoMeasure();
     if (mode_ == Numbers && e->button() == Qt::RightButton)
         return emit numberBack();
+    if (ordering_ && e->button() == Qt::RightButton)
+        return orderBack();
     pressed_ = s_->hasDrawing() && (e->button() == Qt::LeftButton || e->button() == Qt::MiddleButton);
     drag_ = false;
     press_ = last_ = e->position();
@@ -525,7 +529,7 @@ void MapView::mousePressEvent(QMouseEvent *e)
             textDrag_ = text_.valid() ? Move : None;
         }
         update();
-    } else if (mode_ == Sheets && print_) {
+    } else if (mode_ == Sheets && print_ && !ordering_) {
         sheet_ = sheetAt(press_);
         sheetDrag_ = sheet_ >= 0;
         if (sheetDrag_)
@@ -577,9 +581,9 @@ void MapView::mouseMoveEvent(QMouseEvent *e)
         update();
     } else if (mode_ == Sheets && print_) {
         ghost_.reset();
-        if (sheetAt(at) < 0)
+        if (sheetAt(at) < 0 && !ordering_)
             ghost_ = snapped({v_.toWorld(at), print_->landscape}, -1);
-        setCursor(ghost_ ? Qt::CrossCursor : Qt::OpenHandCursor);
+        setCursor(ordering_ ? (sheetAt(at) >= 0 ? Qt::PointingHandCursor : Qt::ArrowCursor) : ghost_ ? Qt::CrossCursor : Qt::OpenHandCursor);
         update();
     } else {
         idleCursor(at);
@@ -622,6 +626,8 @@ void MapView::mouseReleaseEvent(QMouseEvent *e)
         return;
     if (mode_ == Texts) {
         emit textWanted(s_->toFile(v_.toWorld(e->position())));
+    } else if (ordering_) {
+        orderSheet(sheetAt(e->position()));
     } else if (mode_ == Sheets && print_) {
         const PrintSettings::Spot s{snapped({v_.toWorld(e->position()), print_->landscape}, -1), print_->landscape};
         print_->sheets.push_back(s);
@@ -667,6 +673,11 @@ void MapView::wheelEvent(QWheelEvent *e)
 
 bool MapView::event(QEvent *e)
 {
+    // Esc first ends the ordering, only then the tool
+    if (e->type() == QEvent::ShortcutOverride && ordering_ && static_cast<QKeyEvent *>(e)->key() == Qt::Key_Escape) {
+        e->accept();
+        return true;
+    }
     if (e->type() == QEvent::NativeGesture) {
         auto *g = static_cast<QNativeGestureEvent *>(e);
         if (g->gestureType() == Qt::ZoomNativeGesture) {
@@ -705,7 +716,7 @@ void MapView::idleCursor(QPointF at)
 
 void MapView::contextMenuEvent(QContextMenuEvent *e)
 {
-    if (mode_ == Measure || mode_ == Numbers) // there the right button takes back a point
+    if (mode_ == Measure || mode_ == Numbers || ordering_) // there the right button takes back a point
         return;
     QMenu m(this);
     const auto add = [&](const QString &t, auto fn) { connect(m.addAction(t), &QAction::triggered, this, fn); };
@@ -724,6 +735,14 @@ void MapView::contextMenuEvent(QContextMenuEvent *e)
         if (const int i = sheetAt(e->pos()); i >= 0) {
             sheet_ = i;
             update();
+            if (i > 0)
+                add(QStringLiteral("Przesuń wcześniej (nr %1)").arg(sheetNumber(i - 1)), [this] { shiftSheet(-1); });
+            if (i + 1 < print_->sheets.size())
+                add(QStringLiteral("Przesuń później (nr %1)").arg(sheetNumber(i + 1)), [this] { shiftSheet(1); });
+            if (print_->sheets.size() > 1) {
+                add(QStringLiteral("Ustaw kolejność klikaniem"), [this] { startOrdering(); });
+                m.addSeparator();
+            }
             add(QStringLiteral("Obróć arkusz"), [this] { turnSheet(); });
             add(QStringLiteral("Usuń arkusz"), [this] { removeSheet(); });
         }
@@ -856,6 +875,10 @@ void MapView::keyPressEvent(QKeyEvent *e)
         emit textSized(text_, 1.1);
     else if (mode_ == Texts && text_.valid() && e->key() == Qt::Key_Minus)
         emit textSized(text_, 1 / 1.1);
+    else if (ordering_ && e->key() == Qt::Key_Escape)
+        stopOrdering();
+    else if (ordering_)
+        QWidget::keyPressEvent(e);
     else if (mode_ == Sheets && del)
         removeSheet();
     else if (mode_ == Sheets && e->key() == Qt::Key_R)
@@ -1023,6 +1046,68 @@ void MapView::removeSheet()
     update();
 }
 
+int MapView::sheetNumber(int i) const { return i + (print_->numbers ? print_->first : 1); }
+
+void MapView::shiftSheet(int by)
+{
+    const int to = sheet_ + by;
+    if (!print_ || sheet_ < 0 || to < 0 || sheet_ >= print_->sheets.size() || to >= print_->sheets.size())
+        return;
+    print_->sheets.move(sheet_, to);
+    sheet_ = to;
+    emit sheetsChanged();
+    update();
+}
+
+void MapView::startOrdering()
+{
+    if (mode_ != Sheets || !print_ || print_->sheets.size() < 2)
+        return;
+    ordering_ = true;
+    order_.clear();
+    sheet_ = -1;
+    ghost_.reset();
+    emit orderingChanged();
+    setFocus();
+    update();
+}
+
+void MapView::stopOrdering()
+{
+    if (!ordering_)
+        return;
+    ordering_ = false;
+    order_.clear();
+    emit orderingChanged();
+    update();
+}
+
+void MapView::orderSheet(int i)
+{
+    const int n = ordered();
+    if (i < n) // beside the sheets, or one that has its place already
+        return;
+    print_->sheets.move(i, n);
+    order_ << i;
+    emit sheetsChanged();
+    if (n + 2 >= print_->sheets.size()) // the last one is where it should be
+        stopOrdering();
+    else
+        emit orderingChanged();
+    update();
+}
+
+void MapView::orderBack()
+{
+    if (order_.isEmpty())
+        return;
+    const int from = order_.takeLast();
+    print_->sheets.move(ordered(), from);
+    emit sheetsChanged();
+    emit orderingChanged();
+    update();
+}
+
 void MapView::drawSheets(QPainter &p) const
 {
     if (!print_)
@@ -1035,11 +1120,12 @@ void MapView::drawSheets(QPainter &p) const
     };
     for (int i = 0; i < print_->sheets.size(); ++i) {
         const QRectF f = frame(print_->sheets[i]);
-        const QColor c = i == sheet_ ? mark : blue;
+        const bool waits = ordering_ && i >= ordered();
+        const QColor c = i == sheet_ ? mark : waits ? QColor(130, 138, 150) : blue;
         p.setPen(QPen(c, i == sheet_ ? 3 : 2));
         p.setBrush(QColor(c.red(), c.green(), c.blue(), 18));
         p.drawRect(f);
-        const QString n = QString::number(i + 1);
+        const QString n = waits ? QStringLiteral("?") : QString::number(sheetNumber(i)); // as on paper
         const QRectF tag(f.topLeft(), QSizeF(cadTextWidth(n, 11) + 14, 22));
         p.setPen(Qt::NoPen);
         p.setBrush(c);
