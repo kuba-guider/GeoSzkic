@@ -1,6 +1,9 @@
 #include "DxfReader.h"
 #include "MainWindow.h"
 #include "PrintDialog.h"
+#include <QToolButton>
+#include <QScreen>
+#include <QSplitter>
 #include <QAction>
 #include <QComboBox>
 #include <QLineEdit>
@@ -627,6 +630,281 @@ private slots:
         lap("punkt B");
     }
 
+    void numberInOrder()
+    {
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        auto *map = w.findChild<MapView *>();
+        QAction *numbers = nullptr;
+        for (QAction *a : w.findChildren<QAction *>())
+            if (a->shortcut() == QKeySequence(Qt::Key_N))
+                numbers = a;
+        QVERIFY(numbers);
+        numbers->trigger(); // nothing to number yet
+        QCOMPARE(map->mode(), MapView::Select);
+        w.addAllVertices();
+        numbers->trigger();
+        QCOMPARE(map->mode(), MapView::Numbers);
+        map->fit();
+        map->grab();
+        const auto points = [&]() -> const QVector<SurveyPoint> & { return w.session.state().points; };
+        const auto before = points();
+        const auto at = [&](QPointF p) { return map->box().toScreen(w.session.toWorld(p)).toPoint(); };
+        const auto nrOf = [&](QPointF p) {
+            for (const SurveyPoint &q : points())
+                if (q.v.p() == p)
+                    return q.nr;
+            return QString();
+        };
+        // three points far enough from one another to be clicked
+        QVector<QPointF> pick;
+        for (qsizetype i = before.size() - 1; i >= 0 && pick.size() < 3; --i)
+            if (std::all_of(before.cbegin(), before.cend(), [&](const SurveyPoint &q) { return q.v.p() == before[i].v.p() || (at(q.v.p()) - at(before[i].v.p())).manhattanLength() > 40; }))
+                pick << before[i].v.p();
+        QCOMPARE(pick.size(), 3);
+        for (const QPointF &p : pick)
+            QTest::mouseClick(map, Qt::LeftButton, {}, at(p) + QPoint(3, 3));
+        QCOMPARE(nrOf(pick[0]), QStringLiteral("1"));
+        QCOMPARE(nrOf(pick[1]), QStringLiteral("2"));
+        QCOMPARE(nrOf(pick[2]), QStringLiteral("3"));
+        for (qsizetype i = 0; i < points().size(); ++i) // unique and in order in the table
+            QCOMPARE(points()[i].nr, QString::number(i + 1));
+        QVERIFY(w.statusBar()->currentMessage().contains(QStringLiteral("Następny numer: 4")));
+        shot(w, "numbers.png");
+        QTest::mouseClick(map, Qt::LeftButton, {}, at(pick[0])); // it has its number already
+        QCOMPARE(nrOf(pick[0]), QStringLiteral("1"));
+        // the right button takes back the last one, Ctrl+Z and Ctrl+Y are followed too
+        QTest::mouseClick(map, Qt::RightButton, {}, at(pick[0]));
+        QVERIFY(nrOf(pick[2]) != QStringLiteral("3"));
+        QCOMPARE(nrOf(pick[1]), QStringLiteral("2"));
+        w.session.undo();
+        QVERIFY(w.statusBar()->currentMessage().contains(QStringLiteral("Następny numer: 2")));
+        w.session.redo();
+        QVERIFY(w.statusBar()->currentMessage().contains(QStringLiteral("Następny numer: 3")));
+        QTest::mouseClick(map, Qt::LeftButton, {}, at(pick[2]));
+        QCOMPARE(nrOf(pick[2]), QStringLiteral("3"));
+        for (int i = 0; i < 5; ++i)
+            QTest::mouseClick(map, Qt::RightButton, {}, at(pick[0]));
+        QCOMPARE(points().size(), before.size()); // stops at the beginning, the points stay
+        for (qsizetype i = 0; i < before.size(); ++i)
+            QVERIFY(points()[i].nr == before[i].nr && points()[i].v.p() == before[i].v.p());
+        // a whole line at once, one step to take back
+        const auto lines = wholeLines(w.session.drawing(), {});
+        bool clicked = false;
+        for (const WholeLine &l : lines) {
+            QVector<QPointF> p;
+            for (const SurveyPoint &q : points())
+                p << q.v.p();
+            // the middle of a side, away from every point
+            std::optional<QPointF> mid;
+            for (qsizetype k = 1; k < l.pts.size() && !mid; ++k) {
+                const QPointF m = (l.pts[k - 1] + l.pts[k]) / 2;
+                const auto near = std::count_if(lines.cbegin(), lines.cend(), [&](const WholeLine &o) { return !pointsAlong(o, {m}, m).isEmpty(); });
+                if (near == 1 && std::none_of(p.cbegin(), p.cend(), [&](QPointF q) { return (at(q) - at(m)).manhattanLength() < 30; }))
+                    mid = m;
+            }
+            if (!mid)
+                continue;
+            const QPointF seen = w.session.toFile(map->box().toWorld(at(*mid))); // whole pixels
+            const auto on = pointsAlong(l, p, seen);
+            if (on.size() < 3)
+                continue;
+            QTest::mouseClick(map, Qt::LeftButton, {}, at(*mid));
+            if (nrOf(p[on[0]]) != QStringLiteral("1"))
+                continue; // another line lies there
+            for (qsizetype k = 0; k < on.size(); ++k)
+                QCOMPARE(nrOf(p[on[k]]), QString::number(k + 1));
+            shot(w, "numbers_line.png");
+            QTest::mouseClick(map, Qt::RightButton, {}, at(*mid));
+            for (qsizetype i = 0; i < before.size(); ++i)
+                QCOMPARE(points()[i].v.p(), before[i].v.p());
+            clicked = true;
+            break;
+        }
+        QVERIFY(clicked);
+        // the button above the table shows the mode too
+        int shown = 0;
+        for (const QToolButton *b : w.findChildren<QToolButton *>())
+            shown += b->defaultAction() == numbers && b->isChecked() && !b->icon().isNull();
+        QCOMPARE(shown, 2);
+        for (QAction *a : w.findChildren<QAction *>())
+            if (a->text() == QStringLiteral("Zaznaczanie"))
+                a->trigger();
+        QCOMPARE(map->mode(), MapView::Select);
+        QVERIFY(!numbers->isChecked());
+    }
+
+    void pointTools()
+    {
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        w.addAllVertices();
+        const auto press = [&](const QString &name) {
+            for (QToolButton *b : w.findChildren<QToolButton *>())
+                if (b->defaultAction() && b->defaultAction()->text() == name && !b->icon().isNull()) {
+                    b->click();
+                    return true;
+                }
+            return false;
+        };
+        const auto n = w.session.state().points.size();
+        QVERIFY(press(QStringLiteral("Usuń zaznaczone"))); // nothing is marked
+        QCOMPARE(w.session.state().points.size(), n);
+        auto *table = w.findChild<QTableView *>();
+        table->selectRow(0);
+        QCOMPARE(w.setPointLayer(QStringLiteral("INNE")), QString());
+        QVERIFY(press(QStringLiteral("Przenieś na warstwę")));
+        QCOMPARE(w.session.state().points[0].layer, QStringLiteral("INNE"));
+        table->selectRow(0);
+        QVERIFY(press(QStringLiteral("Usuń zaznaczone")));
+        QCOMPARE(w.session.state().points.size(), n - 1);
+        QCOMPARE(w.session.state().points[0].nr, QStringLiteral("2"));
+        QVERIFY(press(QStringLiteral("Numeruj od nowa")));
+        QCOMPARE(w.session.state().points[0].nr, QStringLiteral("1"));
+        Session::State s = w.session.state();
+        s.points[0].moved = true;
+        w.session.apply(std::move(s));
+        QVERIFY(press(QStringLiteral("Ułóż numery")));
+        QVERIFY(!w.session.state().points[0].moved);
+        if (QGuiApplication::platformName() == QLatin1String("offscreen")) // else it would replace the real clipboard
+            QVERIFY(press(QStringLiteral("Kopiuj")));
+        shot(w, "point_tools.png");
+    }
+
+    void recentFiles()
+    {
+        QTemporaryDir box;
+        const QString a = box.filePath("a & b.dxf"), b = box.filePath("drugi.dxf"), project = box.filePath("praca.geoszkic");
+        QVERIFY(QFile::copy(data("barwice_pl2000_strefa5.dxf"), a) && QFile::copy(data("barwice_pl2000_strefa5.dxf"), b));
+        {
+            MainWindow w;
+            QCOMPARE(w.openFile(a), QString());
+            QCOMPARE(w.openFile(b), QString());
+            QCOMPARE(w.openFile(a), QString());
+            QCOMPARE(MainWindow::recentFiles(), QStringList({a, b}));
+            QVERIFY(!w.openFile(box.filePath("nie ma.dxf")).isEmpty());
+            QCOMPARE(w.saveProject(project), QString());
+            QCOMPARE(MainWindow::recentFiles(), QStringList({project, a, b}));
+        }
+        MainWindow w;
+        w.quiet = true;
+        w.show();
+        QVERIFY(QTest::qWaitForWindowExposed(&w));
+        shot(w, "start_recent.png");
+        const auto button = [&](const QString &t) {
+            QCoreApplication::processEvents(); // a new list is laid out a moment later
+            for (QPushButton *x : w.findChild<MapView *>()->findChildren<QPushButton *>())
+                if (x->isVisible() && x->text().startsWith(t))
+                    return x;
+            return static_cast<QPushButton *>(nullptr);
+        };
+        QVERIFY(button(QStringLiteral("a && b.dxf")) && button(QStringLiteral("praca.geoszkic")));
+        QVERIFY(QFile::remove(b));
+        QTest::mouseClick(button(QStringLiteral("drugi.dxf")), Qt::LeftButton); // it is gone
+        QVERIFY(!w.session.hasDrawing());
+        QCOMPARE(MainWindow::recentFiles(), QStringList({project, a}));
+        QVERIFY(!button(QStringLiteral("drugi.dxf")));
+        QTest::mouseClick(button(QStringLiteral("praca.geoszkic")), Qt::LeftButton);
+        QCOMPARE(w.session.path(), a);
+        QVERIFY(!button(QStringLiteral("praca.geoszkic"))); // the list makes room for the drawing
+        for (int i = 0; i < 14; ++i) {
+            const QString p = box.filePath(QStringLiteral("%1.dxf").arg(i));
+            QVERIFY(QFile::copy(a, p));
+            QCOMPARE(w.openFile(p), QString());
+        }
+        QCOMPARE(MainWindow::recentFiles().size(), 10);
+    }
+
+    void remembersWindowAndPaper()
+    {
+        QList<int> sizes;
+        QSize size;
+        {
+            MainWindow w;
+            w.show();
+            w.resize(1180, 760);
+            auto *split = w.findChild<QSplitter *>();
+            split->setSizes({180, 600, 400});
+            QCoreApplication::processEvents();
+            sizes = split->sizes();
+            size = w.size();
+            QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+            QCOMPARE(int(w.printSettings.paper), int(QPageSize::A4));
+            QComboBox *paper = nullptr, *turn = nullptr;
+            for (QComboBox *c : w.findChildren<QComboBox *>()) {
+                if (c->findText(QStringLiteral("A3")) >= 0)
+                    paper = c;
+                if (c->findText(QStringLiteral("Poziomo")) >= 0)
+                    turn = c;
+            }
+            QVERIFY(paper && turn);
+            paper->setCurrentIndex(paper->findText(QStringLiteral("A3")));
+            emit paper->activated(paper->currentIndex());
+            const int other = 1 - turn->currentIndex();
+            turn->setCurrentIndex(other);
+            emit turn->activated(other);
+            QCOMPARE(w.printSettings.landscape, other == 1);
+            QVERIFY(w.close());
+            MainWindow n;
+            n.show();
+            QCoreApplication::processEvents();
+            const QSize room = n.screen()->availableSize();
+            if (room.width() > size.width() + 20 && room.height() > size.height() + 60) { // else it is made to fit
+                QCOMPARE(n.size(), size);
+                QCOMPARE(n.findChild<QSplitter *>()->sizes(), sizes);
+            } else {
+                QCOMPARE(n.findChild<QSplitter *>()->sizes()[0], sizes[0]);
+            }
+            QCOMPARE(n.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+            QCOMPARE(int(n.printSettings.paper), int(QPageSize::A3));
+            QCOMPARE(n.printSettings.landscape, other == 1);
+        }
+        QSettings().setValue(QStringLiteral("print/paper"), 999); // damaged settings
+        QSettings().setValue(QStringLiteral("window/geometry"), QByteArray("x"));
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        QCOMPARE(int(w.printSettings.paper), int(QPageSize::A4));
+    }
+
+    void foldedSections()
+    {
+        const auto head = [](MainWindow &w, const QString &name) {
+            for (QToolButton *b : w.findChildren<QToolButton *>())
+                if (b->text().trimmed() == name && !b->defaultAction())
+                    return b;
+            return static_cast<QToolButton *>(nullptr);
+        };
+        const auto scaleShown = [](MainWindow &w) {
+            QCoreApplication::processEvents();
+            for (QLabel *l : w.findChildren<QLabel *>())
+                if (l->text() == QStringLiteral("Skala szkicu"))
+                    return l->isVisible();
+            return false;
+        };
+        const QString look = QStringLiteral("Wygląd szkicu"), fresh = QStringLiteral("Nowe punkty");
+        {
+            MainWindow w;
+            w.show();
+            QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+            QVERIFY(scaleShown(w)); // open at first
+            QVERIFY(head(w, look) && head(w, fresh) && head(w, QStringLiteral("Współrzędne w tabeli")));
+            QVERIFY(head(w, look)->y() < head(w, fresh)->y());
+            shot(w, "sections_open.png");
+            QTest::mouseClick(head(w, look), Qt::LeftButton);
+            QVERIFY(!scaleShown(w));
+            shot(w, "sections_folded.png");
+        }
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        QVERIFY(!scaleShown(w)); // remembered
+        QTest::mouseClick(head(w, look), Qt::LeftButton);
+        QVERIFY(scaleShown(w));
+    }
+
     void toolbarIcons()
     {
         MainWindow w;
@@ -634,9 +912,11 @@ private slots:
         auto *bar = w.findChild<QToolBar *>();
         const auto look = [&] {
             int n = 0;
-            for (QAction *a : bar->actions()) {
-                if (a->isSeparator())
-                    continue;
+            for (const QToolButton *b : bar->findChildren<QToolButton *>()) {
+                const QAction *a = b->defaultAction();
+                if (!a)
+                    continue; // the button for what does not fit
+                QVERIFY(b->toolButtonStyle() == Qt::ToolButtonIconOnly);
                 ++n;
                 const QImage on = a->icon().pixmap(24, QIcon::Normal).toImage();
                 const QImage off = a->icon().pixmap(24, QIcon::Disabled).toImage();
@@ -653,8 +933,13 @@ private slots:
                 QVERIFY(std::abs(c.lightness() - w.palette().color(QPalette::WindowText).lightness()) < 10);
                 QVERIFY(a->toolTip().startsWith(QStringLiteral("<b>") + a->text().toHtmlEscaped()));
             }
-            QCOMPARE(n, 15);
+            QCOMPARE(n, 18);
         };
+        QStringList groups;
+        for (const QLabel *l : bar->findChildren<QLabel *>())
+            groups << l->text();
+        QCOMPARE(groups, QStringList({"Projekt", "Edycja", "Widok", "Rysunek", "Punkty", "Drukowanie"}));
+        QVERIFY2(bar->sizeHint().width() <= 960, qPrintable(QString::number(bar->sizeHint().width()))); // fits the smallest window
         for (const bool dark : {false, true}) {
             QPalette p = w.palette();
             p.setColor(QPalette::WindowText, dark ? Qt::white : Qt::black);
@@ -1334,7 +1619,7 @@ private slots:
         MapView *m = map(w);
         m->fit();
         QAction *tool = nullptr;
-        for (QAction *a : w.findChild<QToolBar *>()->actions())
+        for (QAction *a : w.actions())
             if (a->text() == QStringLiteral("Arkusze do wydruku"))
                 tool = a;
         QVERIFY(tool);

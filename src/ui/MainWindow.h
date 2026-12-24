@@ -20,7 +20,9 @@ class QListWidget;
 class QMenu;
 class QPushButton;
 class QSpinBox;
+class QSplitter;
 class QTableView;
+class QToolButton;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -70,6 +72,12 @@ public:
     // Returns the numbers skipped because they already exist elsewhere in the drawing.
     QStringList importPoints(const TextPoints &t, const ImportOptions &o, int *added = nullptr);
     void addAllVertices();
+    // Numbering in a chosen order: the points get the next numbers. One undoable step.
+    void numberNext(const QVector<int> &rows);
+    void numberBack();
+    // Drawings and projects opened lately, the last one first
+    static QStringList recentFiles();
+    void openRecent(const QString &path);
     // Layer for new points; returns an error message
     QString setPointLayer(const QString &name);
     QString pointLayer() const;
@@ -93,6 +101,9 @@ protected:
 
 private:
     MapView *map_;
+    QSplitter *split_;
+    QWidget *startPage_;
+    QMenu *recentMenu_;
     QListWidget *layers_;
     QTableView *table_;
     QLineEdit *prefix_;
@@ -102,6 +113,7 @@ private:
     QComboBox *shape_, *color_;
     QDoubleSpinBox *shapeMm_;
     QPushButton *restore_;
+    QToolButton *orderButton_;
     QWidget *searchBar_, *sheetBar_;
     QComboBox *sheetPaper_, *sheetScale_, *sheetTurn_, *sheetFoot_;
     QDoubleSpinBox *sheetSpace_;
@@ -116,7 +128,7 @@ private:
     QString foundFor_, searchedText_;
     QDoubleSpinBox *labelMm_;
     QLabel *cursor_, *pointInfo_, *crowdInfo_;
-    QAction *actSelect_, *actPoints_, *actUndo_, *actRedo_;
+    QAction *actSelect_, *actPoints_, *actNumbers_, *actUndo_, *actRedo_;
     QList<QAction *> needDrawing_;
     QList<std::pair<QAction *, QString>> toolIcons_; // toolbar action and its picture
     QWidget *side_;
@@ -176,6 +188,18 @@ private:
     void removeSelectedPoints();
     void resetLabels();
     void renumber();
+    struct Numbered {
+        QString nr;
+        Vertex v;
+    };
+    QVector<QVector<Numbered>> order_; // what every click has numbered
+    int orderDone_ = 0;                // fewer after an undo
+    void startNumbering();
+    void followNumbers(); // compares order_ with the points, which can be undone or edited
+    void tellNumbers();
+    void remember(const QString &path);
+    void fillRecent();
+    void defaultLayout();
     QString recoveryPath() const;
     void writeRecovery();
 };

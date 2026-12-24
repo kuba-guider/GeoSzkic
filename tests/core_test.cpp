@@ -7,6 +7,8 @@
 #include <QtTest>
 #include <numeric>
 #include <cmath>
+#include <algorithm>
+#include <random>
 
 static QByteArray lw(const char *flags, const QByteArray &body)
 {
@@ -300,6 +302,58 @@ private slots:
         const qsizetype from = all.indexOf("ENTITIES");
         for (qsizetype n = from + 10; n < all.size(); n += 211)
             readDxf(all.left(n));
+    }
+    void numbersInOrder()
+    {
+        std::mt19937 rnd(5);
+        for (int round = 0; round < 400; ++round) {
+            const int n = 1 + int(rnd() % 12);
+            QVector<SurveyPoint> p;
+            for (int i = 0; i < n; ++i) // the place tells which point it is
+                p.push_back({QString::number(i + 1), {double(i), 0, 0}, false, {}});
+            std::shuffle(p.begin(), p.end(), rnd);
+            QVector<int> who;
+            for (int i = 0; i < n; ++i)
+                who << i;
+            std::shuffle(who.begin(), who.end(), rnd);
+            who.resize(1 + int(rnd() % n));
+            QVector<double> places;
+            for (const int i : who)
+                places << p[i].v.x;
+            const int start = round % 3 == 0 ? 100 : 1 + int(rnd() % 6);
+            // in one go or in two steps
+            const int cut = int(rnd() % who.size());
+            QVector<int> rows = giveNumbers(p, who.mid(0, cut), {}, start);
+            for (qsizetype k = cut; k < who.size(); ++k) {
+                const int i = int(std::find_if(p.cbegin(), p.cend(), [&](const SurveyPoint &q) { return q.v.x == places[k]; }) - p.cbegin());
+                rows = giveNumbers(p, {i}, {}, start + int(k), rows.isEmpty() ? -1 : rows.last());
+            }
+            QSet<QString> nr;
+            QSet<double> at;
+            for (const SurveyPoint &q : p)
+                nr << q.nr, at << q.v.x;
+            QCOMPARE(nr.size(), n); // no number twice, no point lost
+            QCOMPARE(at.size(), n);
+            for (qsizetype k = 0; k < places.size(); ++k)
+                QVERIFY(std::any_of(p.cbegin(), p.cend(), [&](const SurveyPoint &q) { return q.v.x == places[k] && q.nr == QString::number(start + k); }));
+            if (start == 100) // new numbers: the rows follow one another
+                for (qsizetype i = 1; i < p.size(); ++i)
+                    if (p[i].nr.toInt() > 100)
+                        QCOMPARE(p[i - 1].nr.toInt(), p[i].nr.toInt() - 1);
+        }
+    }
+    void pointsOnLine()
+    {
+        const Drawing d = readDxf(file(lw("0", v(0, 0) + v(10, 0) + v(10, 10)) + lw("1", v(100, 0) + v(110, 0) + v(110, 10) + v(100, 10))));
+        const auto w = wholeLines(d, {});
+        QCOMPARE(w.size(), 2);
+        const WholeLine &open = w[0].closed ? w[1] : w[0], &closed = w[0].closed ? w[0] : w[1];
+        const QVector<QPointF> p{{10, 10}, {0, 0}, {5, 0.01}, {10, 0}, {5, 1}, {100, 0}, {110, 0}, {110, 10}, {100, 10}};
+        QCOMPARE(pointsAlong(open, p, {1, 0}), (QVector<int>{1, 2, 3, 0}));
+        QCOMPARE(pointsAlong(open, p, {10, 8}), (QVector<int>{0, 3, 2, 1}));
+        QCOMPARE(pointsAlong(closed, p, {101, 9}), (QVector<int>{8, 7, 6, 5})); // clockwise
+        QCOMPARE(pointsAlong(closed, p, {109, 1}, true), (QVector<int>{6, 7, 8, 5}));
+        QVERIFY(pointsAlong(open, {{50, 50}}, {0, 0}).isEmpty());
     }
     void layerNames()
     {

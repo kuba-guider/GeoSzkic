@@ -12,6 +12,7 @@
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QFrame>
 #include <QHeaderView>
 #include <QJsonObject>
 #include <QJsonArray>
@@ -22,7 +23,6 @@
 #include <QLabel>
 #include <QLineEdit>
 #include <QListWidget>
-#include <QGroupBox>
 #include <QMenu>
 #include <QMenuBar>
 #include <QMessageBox>
@@ -40,6 +40,7 @@
 #include <QStatusBar>
 #include <QTableView>
 #include <QToolBar>
+#include <QToolButton>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
@@ -64,13 +65,25 @@ static QPixmap tinted(const QString &file, const QColor &color)
     return p;
 }
 
+static void iconButton(QToolButton *b)
+{
+    b->setToolButtonStyle(Qt::ToolButtonIconOnly);
+    b->setIconSize(QSize(24, 24));
+    b->setAutoRaise(true);
+    // the tool in use has to stand out on a light and on a dark background
+    b->setStyleSheet(QStringLiteral("QToolButton { border: 1px solid transparent; border-radius: 5px; padding: 3px }"
+                                    "QToolButton:hover:enabled { background: rgba(128, 128, 128, 60) }"
+                                    "QToolButton:pressed { background: rgba(128, 128, 128, 110) }"
+                                    "QToolButton:checked { background: rgba(40, 130, 210, 90); border-color: rgb(40, 130, 210) }"));
+    b->setFocusPolicy(Qt::NoFocus); // the keyboard stays with the drawing
+}
+
 MainWindow::MainWindow()
 {
     setWindowTitle(QStringLiteral("GeoSzkic"));
     setAcceptDrops(true);
-    resize(QSize(1320, 900).boundedTo(screen()->availableSize() - QSize(40, 60)));
     map_ = new MapView(&session);
-    auto *split = new QSplitter;
+    auto *split = split_ = new QSplitter;
     split->addWidget(buildLayers());
     auto *middle = new QWidget;
     auto *column = new QVBoxLayout(middle);
@@ -90,12 +103,19 @@ MainWindow::MainWindow()
     split->addWidget(scroll);
     map_->setPrintSettings(&printSettings);
     split->setStretchFactor(1, 1);
-    split->setSizes({250, 560, 430});
+    split->setCollapsible(1, false);
     setCentralWidget(split);
+    defaultLayout();
+    startPage_ = new QWidget;
+    startPage_->setFixedWidth(440);
+    new QVBoxLayout(startPage_);
+    map_->setStartPage(startPage_);
     buildToolbar();
     buildStatus();
     Session::PointStyle style; // the look chosen last time
     const QSettings saved;
+    restoreGeometry(saved.value(QStringLiteral("window/geometry")).toByteArray());
+    split_->restoreState(saved.value(QStringLiteral("window/panels")).toByteArray());
     style.shape = std::clamp(saved.value(QStringLiteral("point/shape"), style.shape).toInt(), 0, 2);
     style.mm = std::clamp(saved.value(QStringLiteral("point/width"), Session::PointStyle::defaultMm(style.shape)).toDouble(), 0.1, 5.0);
     style.color = 0xff000000u | saved.value(QStringLiteral("point/color"), style.color).toUInt();
@@ -147,6 +167,27 @@ MainWindow::MainWindow()
         showSheets();
         session.touch();
     });
+    connect(map_, &MapView::numberPoint, this, [this](int i) { numberNext({i}); });
+    connect(map_, &MapView::numberLine, this, [this](const WholeLine &l, QPointF at) {
+        const QVector<bool> shown = session.visiblePoints();
+        QVector<QPointF> p;
+        QVector<int> rows;
+        for (int i = 0; i < shown.size(); ++i)
+            if (shown[i]) {
+                p << session.state().points[i].v.p();
+                rows << i;
+            }
+        QVector<int> on = pointsAlong(l, p, at, session.swapped());
+        for (int &i : on)
+            i = rows[i];
+        if (on.isEmpty())
+            say(QStringLiteral("Na tej linii nie ma punktów."));
+        else
+            numberNext(on);
+    });
+    connect(map_, &MapView::numberBack, this, &MainWindow::numberBack);
+    connect(start_, &QSpinBox::valueChanged, this, &MainWindow::startNumbering);
+    connect(prefix_, &QLineEdit::textChanged, this, &MainWindow::startNumbering);
     connect(map_, &MapView::missed, this, [this] { say(QStringLiteral("Kliknij bliżej załamania linii. Niebieski kwadrat pokazuje, co zostanie wybrane.")); });
     connect(map_, &MapView::cursorAt, this, [this](QPointF w, bool ok) {
         cursor_->setText(ok ? QStringLiteral("X: %1   Y: %2").arg(w.y(), 0, 'f', 2).arg(w.x(), 0, 'f', 2) : QString());
@@ -155,18 +196,24 @@ MainWindow::MainWindow()
         rows_.clear();
         pointLayer_->setEditText(freeLayerName(session.drawing(), {}, QStringLiteral("PUNKTY")));
         project_.clear();
+        startNumbering();
         printSettings = {};
         printSettings.footer = QSettings().value(QStringLiteral("print/footer"), false).toBool();
         printSettings.space = std::clamp(QSettings().value(QStringLiteral("print/space"), 0.0).toDouble(), 0.0, 200.0);
         sheetsAt_ = session.sketchScale();
         printSettings.title = QFileInfo(session.path()).completeBaseName();
         const QRectF b = session.visibleBox();
-        printSettings.landscape = b.width() > b.height() * 1.1;
+        // the paper chosen last time; until then the orientation follows the drawing
+        const QSettings last;
+        if (const int paper = last.value(QStringLiteral("print/paper"), int(printSettings.paper)).toInt(); sheetPaper_->findData(paper) >= 0)
+            printSettings.paper = QPageSize::PageSizeId(paper);
+        printSettings.landscape = last.value(QStringLiteral("print/landscape"), b.width() > b.height() * 1.1).toBool();
         showSheets();
     });
     connect(&session, &Session::changed, this, [this] {
         fillLayers();
         sync();
+        followNumbers();
         autosave_.start();
     });
     connect(&session, &Session::viewChanged, this, &MainWindow::sync);
@@ -206,6 +253,7 @@ MainWindow::MainWindow()
     autosave_.setSingleShot(true);
     autosave_.setInterval(1000);
     connect(&autosave_, &QTimer::timeout, this, &MainWindow::writeRecovery);
+    fillRecent();
     sync();
 }
 
@@ -220,10 +268,9 @@ void MainWindow::buildToolbar()
     auto *bar = addToolBar(QStringLiteral("Narzędzia"));
     bar->setMovable(false);
     bar->setContextMenuPolicy(Qt::PreventContextMenu);
-    bar->setToolButtonStyle(Qt::ToolButtonIconOnly);
-    bar->setIconSize(QSize(24, 24));
     const auto add = [&](const char *icon, const QString &t, const QString &tip, const QKeySequence &key, auto fn, bool need = true) {
-        auto *a = bar->addAction(t);
+        auto *a = new QAction(t, this);
+        addAction(a); // the shortcut works without the menu too
         // The button shows only a picture, so the tooltip starts with the name
         QString name = QStringLiteral("<b>%1</b>").arg(t.toHtmlEscaped());
         if (!key.isEmpty())
@@ -241,7 +288,6 @@ void MainWindow::buildToolbar()
     auto *save = add("save", QStringLiteral("Zapisz DXF"), QStringLiteral("Zapisz nowy plik: oryginał plus dodane linie i punkty"), QKeySequence::Save, [this] { askSaveDxf(); });
     auto *project = add("project", QStringLiteral("Zapisz projekt"), QStringLiteral("Zapisz swoją pracę: punkty, numery, teksty, arkusze i widok. Rysunek DXF się nie zmienia."), QKeySequence(Qt::CTRL | Qt::SHIFT | Qt::Key_S), [this] { askSaveProject(); });
     auto *attach = add("attach", QStringLiteral("Dołącz DXF"), QStringLiteral("Dodaj do rysunku drugi plik, np. kolejną część pomiaru"), {}, [this] { askAttach(); });
-    bar->addSeparator();
     actSelect_ = add("select", QStringLiteral("Zaznaczanie"), QStringLiteral("Kliknij linię lub poligon, aby zobaczyć długość. Przeciągnij numer, aby go przestawić, albo tło, aby przesunąć widok."), QKeySequence(Qt::Key_Escape),
                      [this] { setTool(MapView::Select); });
     actPoints_ = add("points", QStringLiteral("Dodawanie punktów"), QStringLiteral("Klikaj załamania linii, aby dodać punkty"), QKeySequence(Qt::Key_P),
@@ -266,19 +312,29 @@ void MainWindow::buildToolbar()
     });
     // The length comes back after a temporary message, for as long as the lines are selected
     connect(statusBar(), &QStatusBar::messageChanged, this, [this](const QString &t) {
-        if (t.isEmpty() && !selectionText_.isEmpty() && map_->mode() != MapView::Measure)
+        if (t.isEmpty() && !selectionText_.isEmpty() && map_->mode() != MapView::Measure && map_->mode() != MapView::Numbers)
             statusBar()->showMessage(selectionText_);
+        else if (t.isEmpty() && map_->mode() == MapView::Numbers)
+            tellNumbers();
     });
     connect(map_, &MapView::measureInfo, this, [this](const QString &t) { statusBar()->showMessage(t); });
     auto *g = new QActionGroup(this);
-    for (QAction *a : {actSelect_, actPoints_, measure, texts, sheets}) {
+    actNumbers_ = add("numbers", QStringLiteral("Numeruj po kolei"), QStringLiteral("Klikaj punkty w takiej kolejności, w jakiej mają dostać numery, albo całą linię"), QKeySequence(Qt::Key_N), [this] {
+        const bool none = session.state().points.isEmpty();
+        if (none)
+            actSelect_->setChecked(true);
+        setTool(none ? MapView::Select : MapView::Numbers);
+        if (none)
+            say(QStringLiteral("Najpierw dodaj punkty."));
+        else
+            startNumbering();
+    });
+    for (QAction *a : {actSelect_, actPoints_, measure, texts, sheets, actNumbers_}) {
         a->setCheckable(true);
         g->addAction(a);
     }
     actSelect_->setChecked(true);
-    bar->addSeparator();
     auto *lines = add("lines", QStringLiteral("Poligony → linie"), QStringLiteral("Rozbij obrysy na linie na nowej warstwie"), {}, [this] { askLines(); });
-    bar->addSeparator();
     auto *fit = add("fit", QStringLiteral("Cały rysunek"), QStringLiteral("Pokaż cały rysunek"), QKeySequence(Qt::Key_Home), [this] { map_->fit(); });
     auto *find = add("search", QStringLiteral("Szukaj"), QStringLiteral("Znajdź tekst na rysunku albo numer punktu"), QKeySequence::Find, [this] {
         searchBar_->show();
@@ -287,23 +343,54 @@ void MainWindow::buildToolbar()
     });
     actUndo_ = add("undo", QStringLiteral("Cofnij"), QStringLiteral("Cofnij ostatnią zmianę"), QKeySequence::Undo, [this] { session.undo(); }, false);
     actRedo_ = add("redo", QStringLiteral("Ponów"), QStringLiteral("Przywróć cofniętą zmianę"), QKeySequence::Redo, [this] { session.redo(); }, false);
-    bar->addSeparator();
     auto *print = add("print", QStringLiteral("Drukuj / PDF"), QStringLiteral("Wydruk w skali"), QKeySequence::Print, [this] {
         openPrint();
     });
 
-    auto *imp = new QAction(QStringLiteral("Wczytaj punkty…"), this);
-    connect(imp, &QAction::triggered, this, [this] { askImport(); });
-    auto *exp = new QAction(QStringLiteral("Zapisz punkty…"), this);
-    connect(exp, &QAction::triggered, this, &MainWindow::askExport);
-    needDrawing_ << imp << exp;
+    auto *imp = add("points-in", QStringLiteral("Wczytaj punkty TXT / CSV"), QStringLiteral("Dograj punkty z pliku tekstowego: nr X Y (H)"), {}, [this] { askImport(); });
+    auto *exp = add("points-out", QStringLiteral("Zapisz punkty TXT / CSV"), QStringLiteral("Zapisz wykaz współrzędnych do pliku tekstowego"), {}, [this] { askExport(); });
+
+    auto group = [&, first = true](const QString &name, const QList<QAction *> &actions) mutable {
+        if (!std::exchange(first, false))
+            bar->addSeparator();
+        auto *w = new QWidget;
+        w->setSizePolicy(QSizePolicy::Maximum, QSizePolicy::Preferred); // side by side, not spread over the window
+        auto *l = new QVBoxLayout(w);
+        l->setContentsMargins(6, 3, 6, 3);
+        l->setSpacing(1);
+        auto *title = new QLabel(name);
+        QFont f = title->font();
+        f.setPointSizeF(f.pointSizeF() * 0.85);
+        title->setFont(f);
+        l->addWidget(title, 0, Qt::AlignHCenter);
+        auto *row = new QHBoxLayout;
+        row->setSpacing(2);
+        row->addStretch();
+        l->addLayout(row);
+        for (QAction *a : actions) {
+            auto *b = new QToolButton;
+            b->setDefaultAction(a);
+            iconButton(b);
+            row->addWidget(b);
+        }
+        row->addStretch();
+        bar->addWidget(w);
+    };
+    group(QStringLiteral("Projekt"), {open, project, save, attach});
+    group(QStringLiteral("Edycja"), {actUndo_, actRedo_});
+    group(QStringLiteral("Widok"), {fit, find});
+    group(QStringLiteral("Rysunek"), {actSelect_, measure, lines, texts});
+    group(QStringLiteral("Punkty"), {actPoints_, actNumbers_, imp, exp});
+    group(QStringLiteral("Drukowanie"), {sheets, print});
     auto *file = menuBar()->addMenu(QStringLiteral("Plik"));
     actReplace_ = new QAction(QStringLiteral("Podmień rysunek…"), this);
     connect(actReplace_, &QAction::triggered, this, &MainWindow::askReplace);
     auto *other = new QAction(QStringLiteral("Zapisz projekt jako…"), this);
     connect(other, &QAction::triggered, this, [this] { askSaveProject(true); });
     needDrawing_ << actReplace_ << other;
-    file->addActions({open, save, project, other});
+    file->addAction(open);
+    recentMenu_ = file->addMenu(QStringLiteral("Ostatnio otwierane"));
+    file->addActions({save, project, other});
     file->addSeparator();
     file->addActions({attach, actReplace_});
     partsMenu_ = file->addMenu(QStringLiteral("Odłącz DXF"));
@@ -312,8 +399,11 @@ void MainWindow::buildToolbar()
     auto *edit = menuBar()->addMenu(QStringLiteral("Edycja"));
     edit->addActions({actUndo_, actRedo_, find});
     auto *tools = menuBar()->addMenu(QStringLiteral("Narzędzia"));
-    tools->addActions({actSelect_, actPoints_, measure, texts, sheets, lines});
-    menuBar()->addMenu(QStringLiteral("Widok"))->addAction(fit);
+    tools->addActions({actSelect_, actPoints_, actNumbers_, measure, texts, sheets, lines});
+    auto *view = menuBar()->addMenu(QStringLiteral("Widok"));
+    view->addAction(fit);
+    connect(view->addAction(QStringLiteral("Domyślny układ okna")), &QAction::triggered, this, &MainWindow::defaultLayout);
+    orderButton_->setDefaultAction(actNumbers_);
     paintIcons();
 }
 
@@ -482,12 +572,14 @@ QWidget *MainWindow::buildSheets()
     connect(sheetPaper_, &QComboBox::activated, this, [this] {
         const PrintSettings before = printSettings;
         printSettings.paper = QPageSize::PageSizeId(sheetPaper_->currentData().toInt());
+        QSettings().setValue(QStringLiteral("print/paper"), int(printSettings.paper));
         changeSheets(before);
     });
     connect(sheetTurn_, &QComboBox::activated, this, [this](int i) {
         const int n = map_->chosenSheet();
         if ((n >= 0 ? printSettings.sheets[n].landscape : printSettings.landscape) != (i == 1))
             map_->turnSheet();
+        QSettings().setValue(QStringLiteral("print/landscape"), i == 1);
     });
     connect(sheetScale_, &QComboBox::activated, this, [this] { session.setSketch(sheetScale_->currentData().toInt(), session.labelMm()); });
     connect(clear, &QPushButton::clicked, this, [this] {
@@ -545,7 +637,12 @@ void MainWindow::setTool(MapView::Mode m, const QString &hint)
 
 void MainWindow::openPrint()
 {
+    const PrintSettings before = printSettings;
     PrintDialog(session, points, printSettings, map_->box().center, this).exec();
+    if (printSettings.paper != before.paper)
+        QSettings().setValue(QStringLiteral("print/paper"), int(printSettings.paper));
+    if (printSettings.landscape != before.landscape)
+        QSettings().setValue(QStringLiteral("print/landscape"), printSettings.landscape);
     fillLayers(); // layers can be switched there too
     showSheets();
     map_->update();
@@ -791,7 +888,12 @@ QWidget *MainWindow::buildPoints()
 {
     auto *w = new QWidget;
     w->setMinimumWidth(390);
-    auto *l = new QVBoxLayout(w);
+    auto *whole = new QVBoxLayout(w); // the settings with margins, the table from edge to edge
+    whole->setContentsMargins(0, 0, 0, 0);
+    whole->setSpacing(4);
+    auto *l = new QVBoxLayout;
+    l->setContentsMargins(12, 12, 12, 6);
+    whole->addLayout(l);
     auto *title = new QLabel(QStringLiteral("Ustawienia punktów szkicu"));
     QFont big = title->font();
     big.setBold(true);
@@ -826,13 +928,46 @@ QWidget *MainWindow::buildPoints()
     labelMm_->setSingleStep(0.1);
     labelMm_->setSuffix(QStringLiteral(" mm"));
     labelMm_->setToolTip(QStringLiteral("Wysokość numerów na papierze"));
-    const auto group = [l](const QString &name) {
-        auto *g = new QGroupBox(name);
+    // A section that can be folded away; it stays that way the next time. key: name in the settings
+    const auto group = [l](const QString &name, const QString &key) {
+        auto *head = new QToolButton;
+        head->setText(u' ' + name);
+        head->setCheckable(true);
+        head->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
+        head->setAutoRaise(true);
+        head->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed); // the whole row can be clicked
+        head->setToolTip(QStringLiteral("Zwiń lub rozwiń"));
+        head->setStyleSheet(QStringLiteral("QToolButton { border: none; border-radius: 4px; padding: 3px 2px; text-align: left }"
+                                           "QToolButton:hover { background: rgba(128, 128, 128, 60) }"));
+        QFont bold = QApplication::font();
+        bold.setBold(true);
+        head->setFont(bold);
+        head->setIconSize(QSize(10, 10));
+        auto *box = new QVBoxLayout; // the name close to its frame
+        box->setSpacing(0);
+        box->addWidget(head);
+        l->addLayout(box);
+        auto *g = new QFrame;
+        g->setObjectName(QStringLiteral("section"));
+        g->setStyleSheet(QStringLiteral("#section { border: 1px solid rgba(128, 128, 128, 90); border-radius: 6px; background: rgba(128, 128, 128, 22) }"));
+        const auto fold = [head, g](bool open) {
+            head->setArrowType(open ? Qt::DownArrow : Qt::RightArrow);
+            g->setVisible(open);
+        };
+        const QString setting = QStringLiteral("panel/") + key;
+        const bool open = QSettings().value(setting, true).toBool();
+        connect(head, &QToolButton::toggled, g, [fold, setting](bool on) {
+            fold(on);
+            QSettings().setValue(setting, on);
+        });
         auto *f = new QFormLayout(g);
         f->setFieldGrowthPolicy(QFormLayout::AllNonFixedFieldsGrow);
         f->setContentsMargins(8, 6, 8, 6);
         f->setVerticalSpacing(5);
-        l->addWidget(g);
+        box->addWidget(g);
+        const QSignalBlocker quiet(head);
+        head->setChecked(open);
+        fold(open);
         return f;
     };
     outCrs_->setSizeAdjustPolicy(QComboBox::AdjustToContents);
@@ -840,12 +975,7 @@ QWidget *MainWindow::buildPoints()
     pointLayer_->setEditable(true);
     pointLayer_->setInsertPolicy(QComboBox::NoInsert);
     pointLayer_->setToolTip(QStringLiteral("Na tej warstwie powstaną nowe punkty. Wybierz istniejącą albo wpisz nazwę nowej."));
-    QFormLayout *form = group(QStringLiteral("Nowe punkty"));
-    form->addRow(QStringLiteral("Warstwa punktów"), pointLayer_);
-    form->addRow(QStringLiteral("Przedrostek numeru"), prefix_);
-    form->addRow(QStringLiteral("Numeruj od"), start_);
-    form->addRow(all);
-    form = group(QStringLiteral("Wygląd szkicu"));
+    QFormLayout *form = group(QStringLiteral("Wygląd szkicu"), QStringLiteral("look"));
     form->addRow(QStringLiteral("Skala szkicu"), scale_);
     form->addRow(QStringLiteral("Wysokość numerów"), labelMm_);
     shape_ = new QComboBox;
@@ -889,7 +1019,12 @@ QWidget *MainWindow::buildPoints()
         if (!filling_)
             session.setTextScale(v / 100);
     });
-    form = group(QStringLiteral("Współrzędne w tabeli"));
+    form = group(QStringLiteral("Nowe punkty"), QStringLiteral("points"));
+    form->addRow(QStringLiteral("Warstwa punktów"), pointLayer_);
+    form->addRow(QStringLiteral("Przedrostek numeru"), prefix_);
+    form->addRow(QStringLiteral("Numeruj od"), start_);
+    form->addRow(all);
+    form = group(QStringLiteral("Współrzędne w tabeli"), QStringLiteral("coordinates"));
     form->addRow(QStringLiteral("Układ"), outCrs_);
     form->addRow(QStringLiteral("Dokładność"), decimals_);
 
@@ -912,40 +1047,58 @@ QWidget *MainWindow::buildPoints()
         connect(m.addAction(QStringLiteral("Przywróć odnośniki (%1)").arg(rows.size())), &QAction::triggered, this, [this, rows] { setLeaders(rows, true); });
         m.exec(table_->viewport()->mapToGlobal(at));
     });
-    l->addWidget(table_, 1);
-
-    auto *copy = new QPushButton(QStringLiteral("Kopiuj"));
-    copy->setToolTip(QStringLiteral("Skopiuj wykaz do schowka, np. do Excela"));
-    auto *imp = new QPushButton(QStringLiteral("Wczytaj TXT / CSV"));
-    imp->setToolTip(QStringLiteral("Dograj punkty z pliku tekstowego: nr X Y (H)"));
-    auto *txt = new QPushButton(QStringLiteral("Zapisz TXT / CSV"));
-    auto *lay = new QPushButton(QStringLiteral("Ułóż numery"));
-    lay->setToolTip(QStringLiteral("Cofnij ręczne przesunięcia i ułóż wszystkie numery automatycznie"));
-    auto *del = new QPushButton(QStringLiteral("Usuń zaznaczone"));
-    auto *ren = new QPushButton(QStringLiteral("Numeruj od nowa"));
-    auto *grid = new QGridLayout;
-    grid->addWidget(imp, 0, 0);
-    grid->addWidget(txt, 0, 1);
-    grid->addWidget(copy, 1, 0);
-    grid->addWidget(del, 1, 1);
-    grid->addWidget(ren, 2, 0);
-    grid->addWidget(lay, 2, 1);
-    auto *mv = new QPushButton(QStringLiteral("Przenieś zaznaczone na wybraną warstwę"));
-    mv->setToolTip(QStringLiteral("Przenosi punkty zaznaczone w tabeli na warstwę z pola „Warstwa punktów”"));
-    grid->addWidget(mv, 3, 0, 1, 2);
-    connect(mv, &QPushButton::clicked, this, [this] {
+    // What can be done with the points, above their list
+    // in one frame with it
+    auto *card = new QFrame;
+    card->setObjectName(QStringLiteral("tableCard"));
+    card->setStyleSheet(QStringLiteral("#tableCard { border: none; border-top: 1px solid rgba(128, 128, 128, 110); background: rgba(128, 128, 128, 45) }"));
+    auto *inside = new QVBoxLayout(card);
+    inside->setContentsMargins(0, 4, 0, 0);
+    inside->setSpacing(3);
+    auto *tools = new QHBoxLayout;
+    tools->setContentsMargins(12, 0, 8, 0);
+    tools->setSpacing(1);
+    auto *heading = new QLabel(QStringLiteral("Tabela punktów"));
+    QFont strong = heading->font();
+    strong.setBold(true);
+    heading->setFont(strong);
+    tools->addWidget(heading);
+    tools->addStretch();
+    const auto tool = [&](const char *icon, const QString &name, const QString &tip, auto fn) {
+        auto *a = new QAction(name, this);
+        a->setToolTip(QStringLiteral("<b>%1</b><br>%2").arg(name.toHtmlEscaped(), tip.toHtmlEscaped()));
+        toolIcons_.append({a, QStringLiteral(":/icons/%1.png").arg(QLatin1String(icon))});
+        connect(a, &QAction::triggered, this, fn);
+        auto *b = new QToolButton;
+        b->setDefaultAction(a);
+        iconButton(b);
+        tools->addWidget(b);
+    };
+    orderButton_ = new QToolButton; // gets its action together with the toolbar
+    iconButton(orderButton_);
+    tools->addWidget(orderButton_);
+    tool("renumber", QStringLiteral("Numeruj od nowa"), QStringLiteral("Nadaj kolejne numery w takiej kolejności, jak w tabeli"), [this] { renumber(); });
+    tool("arrange", QStringLiteral("Ułóż numery"), QStringLiteral("Cofnij ręczne przesunięcia i ułóż wszystkie numery automatycznie"), [this] { resetLabels(); });
+    tools->addSpacing(12);
+    tool("copy", QStringLiteral("Kopiuj"), QStringLiteral("Skopiuj wykaz do schowka, np. do Excela"), [this] { copyPoints(); });
+    tool("to-layer", QStringLiteral("Przenieś na warstwę"), QStringLiteral("Przenieś punkty zaznaczone w tabeli na warstwę z pola „Warstwa punktów”"), [this] {
         const QVector<int> rows = selectedRows();
         if (rows.isEmpty())
             return say(QStringLiteral("Zaznacz w tabeli punkty do przeniesienia."));
         const QString e = movePoints(rows, pointLayer());
         say(e.isEmpty() ? QStringLiteral("Przeniesiono punkty: %1").arg(rows.size()) : e);
     });
-    l->addLayout(grid);
+    tool("delete", QStringLiteral("Usuń zaznaczone"), QStringLiteral("Usuń punkty zaznaczone w tabeli"), [this] { removeSelectedPoints(); });
+    table_->setFrameShape(QFrame::NoFrame);
+    table_->horizontalHeader()->setHighlightSections(false);
+    table_->horizontalHeader()->setStyleSheet(QStringLiteral("QHeaderView { border: none }"
+                                                             "QHeaderView::section { border: none; border-right: 1px solid rgba(128, 128, 128, 80); border-bottom: 1px solid rgba(128, 128, 128, 80); padding: 4px; background: palette(window) }"
+                                                             "QHeaderView::section:last { border-right: none }"));
+    inside->addLayout(tools);
+    inside->addWidget(table_, 1);
+    whole->addWidget(card, 1);
 
     connect(all, &QPushButton::clicked, this, &MainWindow::addAllVertices);
-    connect(copy, &QPushButton::clicked, this, &MainWindow::copyPoints);
-    connect(imp, &QPushButton::clicked, this, [this] { askImport(); });
-    connect(lay, &QPushButton::clicked, this, &MainWindow::resetLabels);
     const auto sketch = [this] {
         if (filling_)
             return;
@@ -954,9 +1107,6 @@ QWidget *MainWindow::buildPoints()
     };
     connect(scale_, &QComboBox::activated, this, sketch);
     connect(labelMm_, &QDoubleSpinBox::valueChanged, this, sketch);
-    connect(txt, &QPushButton::clicked, this, &MainWindow::askExport);
-    connect(del, &QPushButton::clicked, this, &MainWindow::removeSelectedPoints);
-    connect(ren, &QPushButton::clicked, this, &MainWindow::renumber);
     connect(decimals_, &QComboBox::currentIndexChanged, this, [this] { points.setDecimals(decimals_->currentData().toInt()); });
     connect(outCrs_, &QComboBox::activated, this, [this] { session.setOutCrs(Crs(outCrs_->currentData().toInt())); });
     return w;
@@ -1093,6 +1243,7 @@ void MainWindow::sync()
     actUndo_->setEnabled(session.canUndo());
     actRedo_->setEnabled(session.canRedo());
     side_->setEnabled(on);
+    startPage_->setVisible(!on && !recentFiles().isEmpty());
     fillParts();
     restore_->setVisible(session.canRestoreVisible());
     crs_->setEnabled(on);
@@ -1157,6 +1308,7 @@ QString MainWindow::openFile(const QString &path)
         t += QStringLiteral(" Niewidoczne w podglądzie: %1.").arg(l.join(QStringLiteral(", ")));
     }
     statusBar()->showMessage(t, 15000);
+    remember(path);
     return {};
 }
 
@@ -1423,6 +1575,170 @@ void MainWindow::renumber()
     session.apply(std::move(s));
 }
 
+// ---- Numbering in a chosen order ----
+
+void MainWindow::startNumbering()
+{
+    order_.clear();
+    followNumbers();
+}
+
+void MainWindow::followNumbers()
+{
+    if (map_->mode() != MapView::Numbers)
+        return;
+    QHash<QString, QPointF> at;
+    if (!order_.isEmpty())
+        for (const SurveyPoint &p : session.state().points)
+            at.insert(p.nr, p.v.p());
+    QVector<MapView::Numbered> shown;
+    for (orderDone_ = 0; orderDone_ < order_.size(); ++orderDone_) {
+        const auto &step = order_[orderDone_];
+        if (!std::all_of(step.cbegin(), step.cend(), [&](const Numbered &n) { const auto it = at.constFind(n.nr); return it != at.cend() && *it == n.v.p(); }))
+            break;
+        for (const Numbered &n : step)
+            shown.push_back({n.nr, n.v.p()});
+    }
+    map_->setNumbered(shown);
+    tellNumbers();
+}
+
+void MainWindow::tellNumbers()
+{
+    int done = 0;
+    for (int i = 0; i < orderDone_; ++i)
+        done += int(order_[i].size());
+    const QString next = prefix_->text() + QString::number(start_->value() + done);
+    if (!done)
+        statusBar()->showMessage(QStringLiteral("Kliknij punkt nr ") + next + QStringLiteral(" albo całą linię."));
+    else
+        statusBar()->showMessage(QStringLiteral("Następny numer: ") + next + QStringLiteral(". Prawy przycisk cofa. Ponumerowane: %1").arg(done));
+}
+
+void MainWindow::numberNext(const QVector<int> &rows)
+{
+    Session::State s = session.state();
+    QHash<QString, QPointF> have;
+    int count = 0, last = -1;
+    for (int i = 0; i < orderDone_; ++i)
+        for (const Numbered &n : order_[i]) {
+            have.insert(n.nr, n.v.p());
+            ++count;
+        }
+    if (count)
+        for (int i = 0; i < s.points.size(); ++i)
+            if (s.points[i].nr == order_[orderDone_ - 1].last().nr)
+                last = i;
+    QVector<int> fresh; // a corner shared by two lines keeps its first number
+    for (const int i : rows)
+        if (const auto it = have.constFind(s.points[i].nr); it == have.cend() || *it != s.points[i].v.p())
+            fresh << i;
+    if (fresh.isEmpty())
+        return say(rows.size() == 1 ? QStringLiteral("Ten punkt ma już numer ") + s.points[rows[0]].nr + u'.' : QStringLiteral("Wszystkie punkty na tej linii mają już numery."));
+    const QVector<int> now = giveNumbers(s.points, fresh, prefix_->text(), start_->value() + count, last);
+    QVector<Numbered> step;
+    for (const int i : now)
+        step.push_back({s.points[i].nr, s.points[i].v});
+    order_.resize(orderDone_);
+    order_.push_back(step);
+    session.apply(std::move(s));
+}
+
+void MainWindow::numberBack()
+{
+    if (!orderDone_ || !session.canUndo())
+        return;
+    const int keep = orderDone_ - 1;
+    session.undo();
+    order_.resize(keep);
+    followNumbers();
+}
+
+// ---- Files opened lately ----
+
+QStringList MainWindow::recentFiles() { return QSettings().value(QStringLiteral("recent")).toStringList(); }
+
+void MainWindow::remember(const QString &path)
+{
+    const QString p = QFileInfo(path).absoluteFilePath();
+    QStringList l = recentFiles();
+    l.removeIf([&](const QString &q) { return q.compare(p, Qt::CaseInsensitive) == 0; });
+    l.prepend(p);
+    QSettings().setValue(QStringLiteral("recent"), l.mid(0, 10));
+    fillRecent();
+}
+
+void MainWindow::openRecent(const QString &path)
+{
+    if (QFileInfo(path).isFile())
+        return openWithPrompt(path);
+    QStringList l = recentFiles();
+    l.removeAll(path);
+    QSettings().setValue(QStringLiteral("recent"), l);
+    fillRecent();
+    sync();
+    const QString t = QStringLiteral("Nie ma już pliku ") + QDir::toNativeSeparators(path) + QStringLiteral(". Usunięto go z listy.");
+    quiet ? say(t) : warn(QStringLiteral("Ostatnio otwierane"), t);
+}
+
+void MainWindow::fillRecent()
+{
+    const QStringList l = recentFiles();
+    // Later, because the clicked entry may be the one that asks for a new list
+    recentMenu_->setEnabled(!l.isEmpty());
+    for (QAction *a : recentMenu_->actions()) {
+        recentMenu_->removeAction(a);
+        a->deleteLater();
+    }
+    while (QLayoutItem *i = startPage_->layout()->takeAt(0)) {
+        i->widget()->hide();
+        i->widget()->deleteLater();
+        delete i;
+    }
+    auto *title = new QLabel(QStringLiteral("Ostatnio otwierane"));
+    title->setStyleSheet(QStringLiteral("color: #5a626e; font-weight: bold; padding: 0 8px"));
+    startPage_->layout()->addWidget(title);
+    startPage_->layout()->setSpacing(2);
+    int n = 0;
+    for (const QString &p : l) {
+        const QFileInfo f(p);
+        const QString text = f.fileName() + QStringLiteral("   –   ") + f.dir().dirName();
+        const auto plain = [](QString t) { return t.replace(u'&', QStringLiteral("&&")); }; // & marks a shortcut
+        auto *a = new QAction(plain(text), recentMenu_);
+        a->setToolTip(QDir::toNativeSeparators(p));
+        connect(a, &QAction::triggered, this, [this, p] { openRecent(p); });
+        recentMenu_->addAction(a);
+        if (++n > 6)
+            continue;
+        auto *b = new QPushButton;
+        b->setText(plain(b->fontMetrics().elidedText(text, Qt::ElideMiddle, startPage_->width() - 50)));
+        b->setToolTip(QDir::toNativeSeparators(p));
+        b->setCursor(Qt::PointingHandCursor);
+        // the map is white also when the system is dark
+        b->setStyleSheet(QStringLiteral("QPushButton { text-align: left; border: none; border-radius: 4px; padding: 5px 8px; color: #14639c; background: transparent }"
+                                        "QPushButton:hover, QPushButton:focus { background: #e8f1f8 }"));
+        connect(b, &QPushButton::clicked, this, [this, p] { openRecent(p); });
+        startPage_->layout()->addWidget(b);
+    }
+    recentMenu_->setToolTipsVisible(true);
+    recentMenu_->addSeparator();
+    auto *clear = new QAction(QStringLiteral("Wyczyść listę"), recentMenu_);
+    connect(clear, &QAction::triggered, this, [this] {
+        QSettings().remove(QStringLiteral("recent"));
+        fillRecent();
+        sync();
+    });
+    recentMenu_->addAction(clear);
+}
+
+void MainWindow::defaultLayout()
+{
+    if (isMaximized() || isFullScreen())
+        showNormal();
+    resize(QSize(1320, 900).boundedTo(screen()->availableSize() - QSize(40, 60)));
+    split_->setSizes({250, 560, 430});
+}
+
 // ---- Dialogs ----
 
 bool MainWindow::confirmDiscard()
@@ -1466,6 +1782,7 @@ QString MainWindow::saveProject(const QString &path)
         return e;
     project_ = path;
     session.markSaved();
+    remember(path);
     say(QStringLiteral("Zapisano projekt ") + QFileInfo(path).fileName());
     return {};
 }
@@ -1544,6 +1861,7 @@ QString MainWindow::openProject(const QString &path, const QString &drawing)
     project_ = path;
     map_->fit();
     session.markSaved();
+    remember(path);
     if (lost.texts.isEmpty() && lost.points.isEmpty())
         say(QStringLiteral("Wczytano projekt ") + QFileInfo(path).fileName());
     else
@@ -1944,10 +2262,12 @@ void MainWindow::offerRecovery()
 
 void MainWindow::closeEvent(QCloseEvent *e)
 {
-    if (confirmDiscard())
-        e->accept();
-    else
-        e->ignore();
+    if (!confirmDiscard())
+        return e->ignore();
+    QSettings s;
+    s.setValue(QStringLiteral("window/geometry"), saveGeometry());
+    s.setValue(QStringLiteral("window/panels"), split_->saveState());
+    e->accept();
 }
 
 static bool isPointFile(const QString &p) { return p.endsWith(QLatin1String(".txt"), Qt::CaseInsensitive) || p.endsWith(QLatin1String(".csv"), Qt::CaseInsensitive); }
