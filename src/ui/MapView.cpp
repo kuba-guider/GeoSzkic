@@ -1,4 +1,5 @@
 #include "MapView.h"
+#include "DxfReader.h"
 #include <QApplication>
 #include <QContextMenuEvent>
 #include <QMap>
@@ -60,6 +61,7 @@ void MapView::setMode(Mode m)
     mode_ = m;
     stopOrdering();
     snap_.reset();
+    target_.reset();
     ghost_.reset();
     text_ = hoverText_ = {};
     textDrag_ = None;
@@ -378,6 +380,7 @@ void MapView::fit()
     const double w = std::max(r.width(), 0.5), h = std::max(r.height(), 0.5);
     v_.scale = std::min(width() / w, height() / h) * 0.92;
     snap_.reset();
+    target_.reset();
     redraw();
 }
 
@@ -390,6 +393,7 @@ void MapView::zoomAt(QPointF at, double f)
     const QPointF n = v_.toWorld(at);
     v_.center += w - n;
     snap_.reset();
+    target_.reset();
     redraw();
 }
 
@@ -412,6 +416,96 @@ std::optional<Vertex> MapView::findSnap(QPointF at) const
             }
     }
     return r;
+}
+
+void MapView::setSnapping(bool corners, bool lines)
+{
+    corners_ = corners;
+    onLines_ = lines;
+    target_.reset();
+    if (mode_ == Points && mouse_)
+        target_ = pointTarget(*mouse_, false);
+    update();
+}
+
+std::optional<MapView::Target> MapView::pointTarget(QPointF at, bool shift) const
+{
+    if (!s_->hasDrawing())
+        return {};
+    if (corners_)
+        if (const auto v = findSnap(at))
+            return Target{Target::Corner, *v, {}};
+    const QPointF w = s_->toFile(v_.toWorld(at));
+    if (onLines_ || (!corners_ && shift)) {
+        Target t{Target::Line, {}, {}};
+        double best = 1e300;
+        const auto take = [&](const QRectF &box, double behind, const auto &line, const auto &shape) {
+            const double dx = std::max({box.left() - w.x(), 0.0, w.x() - box.right()}), dy = std::max({box.top() - w.y(), 0.0, w.y() - box.bottom()});
+            if (std::hypot(dx, dy) + behind >= best)
+                return;
+            if (const NearPlace n = nearestOn(line, w); n.dist + behind < best) {
+                best = n.dist + behind;
+                t.v = n.v;
+                t.line = shape();
+            }
+        };
+        const Drawing &d = s_->drawing();
+        for (const Prim &p : d.prims) {
+            if (p.type != Prim::Path || p.leader || p.pts.size() < 2 || !d.isShown(p))
+                continue;
+            // a drawn line wins over a filling and over the sign of a pole or a valve on it
+            const double behind = (p.hatch ? 1 : p.via >= 0 && std::max(p.box.width(), p.box.height()) < 10 ? 6 : 0) / v_.scale;
+            take(p.box, behind, p, [&] { return p.pts; });
+        }
+        for (const AddedLayer &l : s_->state().added)
+            if (s_->layerVisible(l.name))
+                for (const Segment &g : l.segs) {
+                    QVector<QPointF> pts{g.a.p()};
+                    if (g.bulge != 0)
+                        flattenBulge(g.a.p(), g.b.p(), g.bulge, pts);
+                    else
+                        pts << g.b.p();
+                    double x0 = pts[0].x(), x1 = x0, y0 = pts[0].y(), y1 = y0;
+                    for (const QPointF &q : std::as_const(pts))
+                        x0 = std::min(x0, q.x()), x1 = std::max(x1, q.x()), y0 = std::min(y0, q.y()), y1 = std::max(y1, q.y());
+                    take(QRectF(QPointF(x0, y0), QPointF(x1, y1)), 0, g, [&] { return pts; });
+                }
+        if (best < 1e300)
+            return t;
+        return {};
+    }
+    if (corners_)
+        return {};
+    // placed by hand: whole centimetres
+    return Target{Target::Free, {std::round(w.x() * 100) / 100, std::round(w.y() * 100) / 100, 0}, {}};
+}
+
+void MapView::drawTarget(QPainter &p) const
+{
+    const QColor blue(0, 110, 255);
+    const auto scr = [&](QPointF q) { return v_.toScreen(s_->toWorld(q)); };
+    const QPointF c = scr(target_->v.p());
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setBrush(Qt::NoBrush);
+    if (target_->kind == Target::Line) {
+        QPolygonF line;
+        for (const QPointF &q : target_->line)
+            line << scr(q);
+        p.setPen(QPen(QColor(0, 110, 255, 90), 5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.drawPolyline(line);
+        p.setPen(QPen(blue, 2));
+        p.setBrush(Qt::white);
+        p.drawEllipse(c, 6, 6);
+        p.setBrush(blue);
+        p.drawEllipse(c, 1.5, 1.5);
+    } else if (target_->kind == Target::Corner) {
+        p.setPen(QPen(blue, 2));
+        p.drawRect(QRectF(c.x() - 7, c.y() - 7, 14, 14));
+    } else {
+        p.setPen(QPen(blue, 2));
+        p.drawLine(c - QPointF(9, 0), c + QPointF(9, 0));
+        p.drawLine(c - QPointF(0, 9), c + QPointF(0, 9));
+    }
 }
 
 void MapView::paintEvent(QPaintEvent *)
@@ -490,6 +584,8 @@ void MapView::paintEvent(QPaintEvent *)
         drawSheets(p);
     if (mode_ == Numbers)
         drawNumbered(p);
+    if (mode_ == Points && target_)
+        drawTarget(p);
     if (snap_) {
         p.setRenderHint(QPainter::Antialiasing);
         p.setPen(QPen(QColor(0, 110, 255), 2));
@@ -543,6 +639,7 @@ void MapView::mouseMoveEvent(QMouseEvent *e)
     if (!s_->hasDrawing())
         return;
     const QPointF at = e->position();
+    mouse_ = at;
     if (pressed_) {
         if (!drag_ && (at - press_).manhattanLength() > 5)
             drag_ = dirty_ = true;
@@ -565,10 +662,15 @@ void MapView::mouseMoveEvent(QMouseEvent *e)
             v_.center -= QPointF(m.x() / v_.scale, -m.y() / v_.scale);
             last_ = at;
             snap_.reset();
+            target_.reset();
+    target_.reset();
             setCursor(Qt::ClosedHandCursor);
             redraw();
         }
-    } else if (mode_ == Points || mode_ == Measure) {
+    } else if (mode_ == Points) {
+        target_ = pointTarget(at, e->modifiers() & Qt::ShiftModifier);
+        update();
+    } else if (mode_ == Measure) {
         snap_ = findSnap(at);
         update();
     } else if (mode_ == Numbers) {
@@ -588,7 +690,7 @@ void MapView::mouseMoveEvent(QMouseEvent *e)
     } else {
         idleCursor(at);
     }
-    emit cursorAt(snap_ ? s_->toWorld(snap_->p()) : v_.toWorld(at), true);
+    emit cursorAt(target_ ? s_->toWorld(target_->v.p()) : snap_ ? s_->toWorld(snap_->p()) : v_.toWorld(at), true);
 }
 
 void MapView::mouseReleaseEvent(QMouseEvent *e)
@@ -644,8 +746,8 @@ void MapView::mouseReleaseEvent(QMouseEvent *e)
         else if (const int l = lineAt(at, 10 / v_.scale); l >= 0)
             emit numberLine(WholeLine(lines()[l]), at);
     } else if (mode_ == Points) {
-        if (const auto v = findSnap(e->position()))
-            emit vertexClicked(*v);
+        if (const auto t = pointTarget(e->position(), e->modifiers() & Qt::ShiftModifier))
+            emit vertexClicked(t->v);
         else
             emit missed();
     } else if (const int i = pointAt(e->position()); i >= 0) {
@@ -658,10 +760,12 @@ void MapView::mouseReleaseEvent(QMouseEvent *e)
 
 void MapView::leaveEvent(QEvent *)
 {
+    mouse_.reset();
     ghost_.reset();
     hoverText_ = {};
     hoverPoint_ = -1;
     snap_.reset();
+    target_.reset();
     update();
     emit cursorAt({}, false);
 }
@@ -864,8 +968,21 @@ void MapView::mouseDoubleClickEvent(QMouseEvent *e)
     QWidget::mouseDoubleClickEvent(e);
 }
 
+void MapView::keyReleaseEvent(QKeyEvent *e)
+{
+    if (e->key() == Qt::Key_Shift && mode_ == Points && mouse_ && !pressed_) {
+        target_ = pointTarget(*mouse_, false);
+        update();
+    }
+    QWidget::keyReleaseEvent(e);
+}
+
 void MapView::keyPressEvent(QKeyEvent *e)
 {
+    if (e->key() == Qt::Key_Shift && mode_ == Points && mouse_ && !pressed_) { // without moving the mouse
+        target_ = pointTarget(*mouse_, true);
+        update();
+    }
     const bool del = e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace;
     if (mode_ == Texts && del && text_.valid())
         emit textRemoved(text_);

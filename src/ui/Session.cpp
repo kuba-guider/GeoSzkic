@@ -589,6 +589,19 @@ QVector<Vertex> Session::targetVertices() const
     return r;
 }
 
+QVector<Vertex> Session::stakeVertices(double spacing) const
+{
+    QVector<WholeLine> lines = selected_;
+    if (lines.isEmpty()) {
+        const QVector<int> t = targets();
+        const QSet<int> wanted(t.cbegin(), t.cend());
+        for (const WholeLine &l : wholeLines(drawing_, state_.added))
+            if (layerVisible(l.layer) && std::all_of(l.prims.cbegin(), l.prims.cend(), [&](int i) { return wanted.contains(i); }))
+                lines << l;
+    }
+    return ::stakeVertices(drawing_, lines, spacing) + targetVertices();
+}
+
 QRectF Session::visibleBox() const
 {
     double x0 = 1e300, y0 = 1e300, x1 = -1e300, y1 = -1e300;

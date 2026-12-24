@@ -342,6 +342,77 @@ private slots:
                         QCOMPARE(p[i - 1].nr.toInt(), p[i].nr.toInt() - 1);
         }
     }
+    void nearestPlace()
+    {
+        std::mt19937 rnd(9);
+        const auto num = [&](double a, double b) { return a + (b - a) * double(rnd() % 100000) / 100000; };
+        for (int k = 0; k < 300; ++k) { // compared with the arc cut into very small pieces
+            const Segment s{{num(-50, 50), num(-50, 50), 1}, {num(-50, 50), num(-50, 50), 3}, k % 4 ? num(-3, 3) : 0};
+            const QPointF p(num(-90, 90), num(-90, 90)), a = s.a.p(), b = s.b.p(), ab = b - a;
+            const NearPlace n = nearestOn(s, p);
+            double best = 1e300;
+            const double sweep = 4 * std::atan(s.bulge), half = (1 - s.bulge * s.bulge) / (4 * (s.bulge ? s.bulge : 1));
+            const QPointF o = (a + b) / 2 + QPointF(-ab.y(), ab.x()) * half, oa = a - o;
+            for (int i = 0; i <= 20000; ++i) {
+                const double t = i / 20000.0, c = std::cos(sweep * t), z = std::sin(sweep * t);
+                const QPointF q = s.bulge ? o + QPointF(oa.x() * c - oa.y() * z, oa.x() * z + oa.y() * c) : a + ab * t;
+                best = std::min(best, std::hypot(q.x() - p.x(), q.y() - p.y()));
+            }
+            QVERIFY2(std::abs(n.dist - best) < 0.02 && n.dist < best + 1e-6, qPrintable(QStringLiteral("%1: %2 %3").arg(k).arg(n.dist, 0, 'f', 6).arg(best, 0, 'f', 6)));
+            QVERIFY(std::abs(std::hypot(n.v.x - p.x(), n.v.y - p.y()) - n.dist) < 1e-9);
+            QVERIFY(n.v.z >= 1 - 1e-9 && n.v.z <= 3 + 1e-9);
+        }
+        // a wide circle: the place is on the circle itself, and counts as lying on the line
+        const Drawing d = readDxf(file("0\nCIRCLE\n8\n0\n10\n5000.0\n20\n7000.0\n40\n900.0\n"));
+        QCOMPARE(d.prims.size(), 1);
+        const auto lines = wholeLines(d, {});
+        QCOMPARE(lines.size(), 1);
+        for (int k = 0; k < 200; ++k) {
+            const double t = num(0, 6.28), r = num(500, 1300);
+            const NearPlace n = nearestOn(d.prims[0], {5000 + r * std::cos(t), 7000 + r * std::sin(t)});
+            QVERIFY(std::abs(std::hypot(n.v.x - 5000, n.v.y - 7000) - 900) < 0.0005);
+            QVERIFY(std::abs(n.dist - std::abs(r - 900)) < 0.01);
+            QCOMPARE(pointsAlong(lines[0], {n.v.p()}, {0, 0}).size(), 1);
+            QCOMPARE(layersAtPoints(d, {}, {SurveyPoint{QStringLiteral("1"), n.v, false, {}}})[0].size(), 1);
+        }
+    }
+    void stakes()
+    {
+        const auto along = [](const QVector<Vertex> &v) {
+            QVector<double> r;
+            for (qsizetype i = 1; i < v.size(); ++i)
+                r << std::round(std::hypot(v[i].x - v[i - 1].x, v[i].y - v[i - 1].y) * 1000) / 1000;
+            return r;
+        };
+        // sides of 70, 200 and 40 m, in one polyline
+        const Drawing d = readDxf(file(lw("0", v(0, 0) + v(70, 0) + v(70, 200) + v(110, 200))));
+        QCOMPARE(along(stakeVertices(d, wholeLines(d, {}), 40)), (QVector<double>{35, 35, 40, 40, 40, 40, 40, 40}));
+        QCOMPARE(along(stakeVertices(d, wholeLines(d, {}), 1000)), (QVector<double>{70, 200, 40}));
+        QCOMPARE(along(stakeVertices(d, wholeLines(d, {}), 100)), (QVector<double>{70, 100, 100, 40}));
+        // rounded coordinates do not add a point
+        const Drawing r = readDxf(file(lw("0", v(0, 0) + v(200.01, 0))));
+        QCOMPARE(stakeVertices(r, wholeLines(r, {}), 40).size(), 6);
+        // separate pieces drawn in opposite directions are one line, in order
+        const Drawing p = readDxf(file(lw("0", v(0, 0) + v(80, 0)) + lw("0", v(200, 0) + v(80, 0))));
+        const auto q = stakeVertices(p, wholeLines(p, {}), 40);
+        QCOMPARE(along(q), (QVector<double>{40, 40, 40, 40, 40}));
+        // an outline: every corner once
+        const Drawing c = readDxf(file(lw("1", v(0, 0) + v(60, 0) + v(60, 60) + v(0, 60))));
+        QCOMPARE(stakeVertices(c, wholeLines(c, {}), 40).size(), 8);
+        // a circle and an arc: on the curve, evenly
+        const Drawing o = readDxf(file("0\nCIRCLE\n8\n0\n10\n500.0\n20\n500.0\n40\n100.0\n"));
+        const auto ring = stakeVertices(o, wholeLines(o, {}), 40);
+        QCOMPARE(ring.size(), 16); // 628 m
+        for (const Vertex &x : ring)
+            QVERIFY(std::abs(std::hypot(x.x - 500, x.y - 500) - 100) < 0.001);
+        const Drawing a = readDxf(file("0\nARC\n8\n0\n10\n0.0\n20\n0.0\n40\n100.0\n50\n0.0\n51\n90.0\n"));
+        const auto bow = stakeVertices(a, wholeLines(a, {}), 40); // 157 m
+        QCOMPARE(bow.size(), 5);
+        for (const double x : along(bow))
+            QVERIFY(std::abs(x - 200 * std::sin(std::acos(-1.0) / 16)) < 0.01);
+        const Drawing small = readDxf(file("0\nCIRCLE\n8\n0\n10\n500.0\n20\n500.0\n40\n0.5\n"));
+        QVERIFY(stakeVertices(small, wholeLines(small, {}), 40).isEmpty()); // the sign of a pole
+    }
     void pointsOnLine()
     {
         const Drawing d = readDxf(file(lw("0", v(0, 0) + v(10, 0) + v(10, 10)) + lw("1", v(100, 0) + v(110, 0) + v(110, 10) + v(100, 10))));

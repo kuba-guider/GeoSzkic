@@ -8,6 +8,14 @@
 namespace {
 
 constexpr double kPi = 3.14159265358979323846;
+
+// Pieces of an arc: 2 degrees each, and no more than 5 mm away from it, because
+// whatever lies within 2 cm of a line counts as lying on it.
+static int arcPieces(double sweep, double radius)
+{
+    const double step = std::min(kPi / 90, radius > 1 ? 2 * std::acos(1 - 0.005 / radius) : kPi / 90);
+    return int(std::ceil(std::min(std::abs(sweep) / step, 2000.0)));
+}
 constexpr qsizetype kMaxPrims = 3'000'000;
 
 struct Affine {
@@ -305,7 +313,7 @@ private:
 
     static void ellipseArc(Prim &p, const Affine &m, double cx, double cy, QPointF u, QPointF v, double a0, double a1)
     {
-        const int n = std::clamp(int(std::ceil(std::abs(a1 - a0) / (kPi / 90))), 4, 720);
+        const int n = std::clamp(arcPieces(a1 - a0, std::max(std::hypot(u.x(), u.y()), std::hypot(v.x(), v.y()))), 4, 2000);
         for (int i = 0; i <= n; ++i) {
             const double t = a0 + (a1 - a0) * i / n;
             p.pts.push_back(m.map(cx + u.x() * std::cos(t) + v.x() * std::sin(t), cy + u.y() * std::cos(t) + v.y() * std::sin(t)));
@@ -993,7 +1001,7 @@ void flattenBulge(QPointF a, QPointF b, double bulge, QVector<QPointF> &out)
         const QPointF o((a.x() + b.x()) / 2 - dy * k, (a.y() + b.y()) / 2 + dx * k);
         const double r = std::hypot(a.x() - o.x(), a.y() - o.y());
         const double a0 = std::atan2(a.y() - o.y(), a.x() - o.x()), sweep = 4 * std::atan(bulge);
-        const int n = std::clamp(int(std::ceil(std::abs(sweep) / (kPi / 90))), 2, 180);
+        const int n = std::clamp(arcPieces(sweep, r), 2, 2000);
         for (int i = 1; i < n; ++i) {
             const double t = a0 + sweep * i / n;
             out.push_back({o.x() + r * std::cos(t), o.y() + r * std::sin(t)});

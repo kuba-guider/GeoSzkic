@@ -21,7 +21,8 @@ Natywny program dla geodetów do pracy z rysunkami DXF. Pokazuje rysunek, rozbij
 - **Ukrycie warstwy**, np. jednego kabla, ukrywa też punkty, które na nim leżą
 - **Szukanie** (Ctrl+F) tekstów na rysunku i numerów punktów
 - **Poligony → linie** na nowej warstwie; wspólne boki powstają raz, a łuki pozostają łukami
-- **Punkty** przyciągane do załamań lub wczytywane z TXT/CSV, zapisywane na wybranej warstwie
+- **Punkty** na załamaniach (W), w dowolnym miejscu na linii (L) albo zupełnie dowolnie, a także wczytywane z TXT/CSV, zapisywane na wybranej warstwie
+- **Punkty do tyczenia**: wszystkie załamania i równy podział długich odcinków, np. co najwyżej co 40 m
 - **Numery punktów**, które omijają linie, opisy, punkty i siebie nawzajem, i które można przeciągać; numer ustawiony dalej stoi na kresce połączonej z punktem. Znak punktu (kółko, kropka lub krzyżyk), jego wielkość i kolor są do wyboru
 - **Numeracja w wybranej kolejności** (N): klikaj punkty po kolei albo całą linię, a wykaz w tabeli ułoży się tak samo
 - **Długość zaznaczonej linii** od początku do końca, także złożonej z kilku kawałków na jednej warstwie, albo suma odcinków między klikniętymi punktami A, B, C…; w metrach ze współrzędnych pliku
@@ -208,6 +209,8 @@ Workflow `.github/workflows/windows.yml` na GitHubie uruchamia ten sam skrypt dl
 ### Pakowanie na macOS
 
 `packaging/build-mac.sh [wynik.app]` buduje wersję release, dołącza Qt i PROJ przez `macdeployqt`, poprawia pozostałe ścieżki do bibliotek Homebrew i nadaje podpis ad hoc. Domyślny wynik to `dist/GeoSzkic.app`.
+
+Po podniesieniu wersji uruchom `python3 packaging/icon/make_icon.py` (potrzebuje PyMuPDF), bo ikona zawiera numer wersji.
 
 Program wymaga Maca z procesorem Apple i systemu nie starszego niż ten, dla którego zbudowano biblioteki Homebrew (obecnie macOS 26). Obsługa starszych systemów wymaga zbudowania z oficjalnymi pakietami Qt. Bez podpisu Apple Developer macOS ostrzega przy otwieraniu programu na innym Macu.
 

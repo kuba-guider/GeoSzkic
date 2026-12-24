@@ -111,6 +111,7 @@ public:
     // Objects to process: the selected ones or, with no selection, all visible ones.
     QVector<int> targets() const;
     QVector<Vertex> targetVertices() const;
+    QVector<Vertex> stakeVertices(double spacing) const; // the same and points between them, see Tools.h
     QRectF visibleBox() const; // in display axes: x = east, y = north
 
     QPointF toWorld(QPointF p) const { return swapped_ ? QPointF(p.y(), p.x()) : p; }

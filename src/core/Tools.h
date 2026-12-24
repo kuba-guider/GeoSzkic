@@ -31,6 +31,9 @@ private:
 
 // Vertices of the given objects in outline order, without duplicates.
 QVector<Vertex> collectVertices(const Drawing &d, const QVector<int> &prims);
+// Points for staking out: every vertex, and between them points that divide a longer side into
+// equal parts of at most `spacing`. In order along every line, without duplicates.
+QVector<Vertex> stakeVertices(const Drawing &d, const QVector<WholeLine> &lines, double spacing);
 // For every point the layers whose objects it lies on: indices into Drawing::layers,
 // or Drawing::layers.size() + n for added[n]. Descriptions do not count.
 QVector<QVector<int>> layersAtPoints(const Drawing &d, const QVector<AddedLayer> &added, const QVector<SurveyPoint> &pts);

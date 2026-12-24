@@ -56,6 +56,9 @@ public:
     void stopOrdering();
     bool ordering() const { return ordering_; }
     int ordered() const { return int(order_.size()); }
+    // Points mode: what a new point sticks to. With neither, it goes exactly where it was
+    // clicked, and Shift takes it to the closest line.
+    void setSnapping(bool corners, bool lines);
     // Numbers mode: points numbered so far, in file axes
     struct Numbered {
         QString nr;
@@ -101,6 +104,7 @@ protected:
     void contextMenuEvent(QContextMenuEvent *) override;
     void mouseDoubleClickEvent(QMouseEvent *) override;
     void keyPressEvent(QKeyEvent *) override;
+    void keyReleaseEvent(QKeyEvent *) override;
 
 private:
     Session *s_;
@@ -110,6 +114,16 @@ private:
     bool dirty_ = true, drag_ = false, pressed_ = false;
     QPointF press_, last_;
     std::optional<Vertex> snap_;
+    struct Target { // where a click in points mode puts the point
+        enum { Corner, Line, Free } kind = Free;
+        Vertex v;
+        QVector<QPointF> line; // the line it is on
+    };
+    std::optional<Target> target_;
+    bool corners_ = true, onLines_ = false;
+    std::optional<QPointF> mouse_;
+    std::optional<Target> pointTarget(QPointF at, bool shift) const;
+    void drawTarget(QPainter &p) const;
     QVector<PlacedLabel> labels_;
     int labelsVersion_ = -1;
     QVector<WholeLine> lines_;

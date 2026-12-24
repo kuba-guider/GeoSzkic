@@ -196,7 +196,7 @@ MainWindow::MainWindow()
         else
             statusBar()->clearMessage();
     });
-    connect(map_, &MapView::missed, this, [this] { say(QStringLiteral("Kliknij bliżej załamania linii. Niebieski kwadrat pokazuje, co zostanie wybrane.")); });
+    connect(map_, &MapView::missed, this, [this] { say(actLines_->isChecked() ? QStringLiteral("Nie ma widocznych linii.") : QStringLiteral("Kliknij bliżej załamania albo włącz „Łap linie” (L).")); });
     connect(map_, &MapView::cursorAt, this, [this](QPointF w, bool ok) {
         cursor_->setText(ok ? QStringLiteral("X: %1   Y: %2").arg(w.y(), 0, 'f', 2).arg(w.x(), 0, 'f', 2) : QString());
     });
@@ -300,8 +300,18 @@ void MainWindow::buildToolbar()
     auto *attach = add("attach", QStringLiteral("Dołącz DXF"), QStringLiteral("Dodaj do rysunku drugi plik, np. kolejną część pomiaru"), {}, [this] { askAttach(); });
     actSelect_ = add("select", QStringLiteral("Zaznaczanie"), QStringLiteral("Kliknij linię lub poligon, aby zobaczyć długość. Przeciągnij numer, aby go przestawić, albo tło, aby przesunąć widok."), QKeySequence(Qt::Key_Escape),
                      [this] { setTool(MapView::Select); });
-    actPoints_ = add("points", QStringLiteral("Dodawanie punktów"), QStringLiteral("Klikaj załamania linii, aby dodać punkty"), QKeySequence(Qt::Key_P),
-                     [this] { setTool(MapView::Points); });
+    actPoints_ = add("points", QStringLiteral("Dodawanie punktów"), QStringLiteral("Klikaj na rysunku, aby dodać punkty. Dwie ikony obok wybierają, do czego punkt się przyciąga."), QKeySequence(Qt::Key_P),
+                     [this] { setTool(MapView::Points, pointHint()); });
+    const auto snapping = [this] {
+        map_->setSnapping(actCorners_->isChecked(), actLines_->isChecked());
+        if (map_->mode() == MapView::Points)
+            statusBar()->showMessage(pointHint());
+    };
+    actCorners_ = add("snap-corner", QStringLiteral("Łap wierzchołki"), QStringLiteral("Nowy punkt staje na załamaniu lub końcu linii"), QKeySequence(Qt::Key_W), snapping);
+    actLines_ = add("snap-line", QStringLiteral("Łap linie"), QStringLiteral("Nowy punkt staje w dowolnym miejscu na najbliższej linii. Gdy obie ikony są wyłączone, punkt staje tam, gdzie klikniesz, a do linii przyciąga Shift."), QKeySequence(Qt::Key_L), snapping);
+    actCorners_->setCheckable(true);
+    actLines_->setCheckable(true);
+    actCorners_->setChecked(true); // at every start, so that nobody places points by eye without knowing
     auto *measure = add("lengths", QStringLiteral("Pomiar po linii"),
                         QStringLiteral("Klikaj kolejne punkty A, B, C… na linii, a program zsumuje długość. Prawy przycisk cofa ostatni punkt."),
                         QKeySequence(Qt::Key_D), [this] { setTool(MapView::Measure, QStringLiteral("Kliknij linię w punkcie A.")); });
@@ -326,6 +336,8 @@ void MainWindow::buildToolbar()
             statusBar()->showMessage(selectionText_);
         else if (t.isEmpty() && map_->mode() == MapView::Numbers)
             tellNumbers();
+        else if (t.isEmpty() && map_->mode() == MapView::Points)
+            statusBar()->showMessage(pointHint());
     });
     connect(map_, &MapView::measureInfo, this, [this](const QString &t) { statusBar()->showMessage(t); });
     auto *g = new QActionGroup(this);
@@ -390,7 +402,7 @@ void MainWindow::buildToolbar()
     group(QStringLiteral("Edycja"), {actUndo_, actRedo_});
     group(QStringLiteral("Widok"), {fit, find});
     group(QStringLiteral("Rysunek"), {actSelect_, measure, lines, texts});
-    group(QStringLiteral("Punkty"), {actPoints_, actNumbers_, imp, exp});
+    group(QStringLiteral("Punkty"), {actPoints_, actCorners_, actLines_, actNumbers_, imp, exp});
     group(QStringLiteral("Drukowanie"), {sheets, print});
     auto *file = menuBar()->addMenu(QStringLiteral("Plik"));
     actReplace_ = new QAction(QStringLiteral("Podmień rysunek…"), this);
@@ -409,7 +421,7 @@ void MainWindow::buildToolbar()
     auto *edit = menuBar()->addMenu(QStringLiteral("Edycja"));
     edit->addActions({actUndo_, actRedo_, find});
     auto *tools = menuBar()->addMenu(QStringLiteral("Narzędzia"));
-    tools->addActions({actSelect_, actPoints_, actNumbers_, measure, texts, sheets, lines});
+    tools->addActions({actSelect_, actPoints_, actCorners_, actLines_, actNumbers_, measure, texts, sheets, lines});
     auto *view = menuBar()->addMenu(QStringLiteral("Widok"));
     view->addAction(fit);
     connect(view->addAction(QStringLiteral("Domyślny układ okna")), &QAction::triggered, this, &MainWindow::defaultLayout);
@@ -1019,6 +1031,17 @@ QWidget *MainWindow::buildPoints()
     form->addRow(QStringLiteral("Przedrostek numeru"), prefix_);
     form->addRow(QStringLiteral("Numeruj od"), start_);
     form->addRow(all);
+    stake_ = new QSpinBox;
+    stake_->setRange(1, 1000);
+    stake_->setValue(std::clamp(QSettings().value(QStringLiteral("point/stake"), 40).toInt(), 1, 1000));
+    stake_->setSuffix(QStringLiteral(" m"));
+    stake_->setToolTip(QStringLiteral("Największa odległość między punktami do tyczenia. Dłuższe odcinki dzielą się na równe części.\nPrzy 40 m: odcinek 70 m na 2 części po 35 m, a 200 m na 5 części po 40 m."));
+    connect(stake_, &QSpinBox::valueChanged, this, [](int m) { QSettings().setValue(QStringLiteral("point/stake"), m); });
+    form->addRow(QStringLiteral("Maks. odstęp"), stake_);
+    auto *stakes = new QPushButton(QStringLiteral("Dodaj punkty do tyczenia"));
+    stakes->setToolTip(QStringLiteral("Wszystkie załamania i punkty pośrednie na długich odcinkach. Z zaznaczonych linii, a bez zaznaczenia ze wszystkich widocznych warstw."));
+    connect(stakes, &QPushButton::clicked, this, &MainWindow::addStakes);
+    form->addRow(stakes);
     form = group(QStringLiteral("Współrzędne w tabeli"), QStringLiteral("coordinates"));
     form->addRow(QStringLiteral("Układ"), outCrs_);
     form->addRow(QStringLiteral("Dokładność"), decimals_);
@@ -1331,21 +1354,44 @@ QString MainWindow::makeLines(const QString &layer, const LinesOptions &o)
     return {};
 }
 
-void MainWindow::addAllVertices()
+int MainWindow::addNew(const QVector<Vertex> &v)
 {
-    if (!pointLayerOk())
-        return;
     Session::State s = session.state();
     const auto before = s.points.size();
     int n = 0;
-    addPoints(s.points, session.targetVertices(), prefix_->text(), start_->value(), &n);
+    addPoints(s.points, v, prefix_->text(), start_->value(), &n);
     if (!n)
-        return say(QStringLiteral("Nie ma nowych załamań do dodania."));
+        return 0;
     for (auto i = before; i < s.points.size(); ++i)
         s.points[i].layer = pointLayer();
     session.apply(std::move(s));
     showLayer(pointLayer());
-    say(QStringLiteral("Dodano punkty: %1").arg(n));
+    return n;
+}
+
+void MainWindow::addAllVertices()
+{
+    if (!pointLayerOk())
+        return;
+    const int n = addNew(session.targetVertices());
+    say(n ? QStringLiteral("Dodano punkty: %1").arg(n) : QStringLiteral("Nie ma nowych załamań do dodania."));
+}
+
+void MainWindow::addStakes()
+{
+    if (!pointLayerOk())
+        return;
+    PointIndex corners;
+    for (const Vertex &v : session.targetVertices())
+        corners.insert(v, 0);
+    const auto before = session.state().points.size();
+    const int n = addNew(session.stakeVertices(stake_->value()));
+    if (!n)
+        return say(QStringLiteral("Nie ma nowych punktów do dodania."));
+    int between = 0;
+    for (auto i = before; i < session.state().points.size(); ++i)
+        between += corners.find(session.state().points[i].v) < 0;
+    say(QStringLiteral("Dodano punkty: %1, w tym pośrednie: %2").arg(n).arg(between));
 }
 
 ExportOptions MainWindow::exportOptions(int *crowded) const
@@ -1596,6 +1642,15 @@ void MainWindow::followNumbers()
     }
     map_->setNumbered(shown);
     tellNumbers();
+}
+
+QString MainWindow::pointHint() const
+{
+    const bool corners = actCorners_->isChecked(), lines = actLines_->isChecked();
+    return corners && lines ? QStringLiteral("Kliknij załamanie albo linię.")
+           : corners        ? QStringLiteral("Kliknij załamanie linii.")
+           : lines          ? QStringLiteral("Kliknij przy linii, punkt stanie na niej.")
+                            : QStringLiteral("Kliknij dowolne miejsce. Shift: na linii.");
 }
 
 void MainWindow::tellNumbers()
