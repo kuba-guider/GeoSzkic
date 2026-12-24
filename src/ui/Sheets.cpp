@@ -84,7 +84,7 @@ QJsonObject toJson(const PrintSettings &o)
     QJsonArray sheets;
     for (const PrintSettings::Spot &s : o.sheets)
         sheets.push_back(QJsonArray{s.center.x(), s.center.y(), s.landscape});
-    QJsonObject r{{"title", o.title}, {"paper", int(o.paper)}, {"landscape", o.landscape}, {"labels", o.labels}, {"frame", o.frame}, {"footer", o.footer}, {"space", o.space}, {"table", o.table}, {"sheets", sheets}};
+    QJsonObject r{{"title", o.title}, {"paper", int(o.paper)}, {"landscape", o.landscape}, {"labels", o.labels}, {"frame", o.frame}, {"footer", o.footer}, {"space", o.space}, {"table", o.table}, {"numbers", o.numbers}, {"first", o.first}, {"sheets", sheets}};
     if (o.center)
         r["center"] = QJsonArray{o.center->x(), o.center->y()};
     return r;
@@ -104,6 +104,8 @@ PrintSettings printSettingsFrom(const QJsonObject &o)
     r.footer = o["footer"].toBool();
     r.space = std::clamp(o["space"].toDouble(), 0.0, 200.0);
     r.table = o["table"].toBool();
+    r.numbers = o["numbers"].toBool();
+    r.first = std::clamp(o["first"].toInt(1), 1, 9999);
     if (const QJsonArray c = o["center"].toArray(); c.size() == 2)
         r.center = QPointF(c[0].toDouble(), c[1].toDouble());
     for (const QJsonValue v : o["sheets"].toArray())

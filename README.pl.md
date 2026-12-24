@@ -26,10 +26,10 @@ Natywny program dla geodetów do pracy z rysunkami DXF. Pokazuje rysunek, rozbij
 - **Numeracja w wybranej kolejności** (N): klikaj punkty po kolei albo całą linię, a wykaz w tabeli ułoży się tak samo
 - **Długość zaznaczonej linii** od początku do końca, także złożonej z kilku kawałków na jednej warstwie, albo suma odcinków między klikniętymi punktami A, B, C…; w metrach ze współrzędnych pliku
 - **Teksty**: własne można wstawiać, przesuwać i obracać; teksty z rysunku też można przesunąć, obrócić, powiększyć, zmienić lub usunąć oraz pokazać większe albo mniejsze
-- **Arkusze** ustawiane ręcznie na rysunku, dowolna liczba drukowana razem; na dole można zostawić puste miejsce na tabelkę
+- **Arkusze** ustawiane ręcznie na rysunku, dowolna liczba drukowana razem w wybranej kolejności; na dole można zostawić puste miejsce na tabelkę
 - **Projekty** (`.geoszkic`): punkty, numery, teksty, arkusze i widok zapisują się bez ruszania DXF; rysunek można podmienić na nowszy, a program wskaże, co przestało pasować
 - **Kilka rysunków**: można dołączyć drugi DXF, także z innego układu, i zapisać je razem
-- **Wydruk i PDF** od A4 do A0 w dowolnej skali, z opcjonalną ramką, tabelką i wykazem współrzędnych
+- **Wydruk i PDF** od A4 do A0 w dowolnej skali, z opcjonalną ramką, tabelką, wykazem współrzędnych i numerami stron od wybranego numeru
 - **Układy współrzędnych**: PL-2000 strefy 5–8 i PL-1992, rozpoznawane automatycznie
 - **Górny pasek** podzielony na podpisane grupy: Projekt, Edycja, Widok, Rysunek, Punkty i Drukowanie
 - **Ostatnio otwierane** rysunki i projekty na ekranie startowym i w menu Plik; układ okna i format papieru są pamiętane

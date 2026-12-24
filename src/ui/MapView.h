@@ -50,6 +50,12 @@ public:
     int chosenSheet() const { return sheet_; }
     void turnSheet();   // the chosen one, or the next one
     void removeSheet();
+    void shiftSheet(int by); // the chosen one, earlier or later in the print
+    // Putting the sheets in order by clicking them one after another
+    void startOrdering();
+    void stopOrdering();
+    bool ordering() const { return ordering_; }
+    int ordered() const { return int(order_.size()); }
     // Numbers mode: points numbered so far, in file axes
     struct Numbered {
         QString nr;
@@ -76,6 +82,7 @@ signals:
     void textRemoved(MapView::TextRef t);
     void textSized(MapView::TextRef t, double factor);
     void sheetsChanged();
+    void orderingChanged();
     void numberPoint(int point);
     void numberLine(const WholeLine &line, QPointF at); // file axes
     void numberBack();
@@ -131,8 +138,13 @@ private:
     PrintSettings *print_ = nullptr;
     int sheet_ = -1;
     bool sheetDrag_ = false;
+    bool ordering_ = false;
+    QVector<int> order_; // where the sheets clicked so far were before
+    void orderSheet(int i);
+    void orderBack();
     std::optional<QPointF> ghost_; // centre of the sheet a click would place
     int sheetAt(QPointF at) const;
+    int sheetNumber(int i) const;
     QPointF snapped(PrintSettings::Spot s, int skip) const; // edges stick to other sheets
     void drawSheets(QPainter &p) const;
 

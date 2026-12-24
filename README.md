@@ -26,10 +26,10 @@ A native desktop tool for surveyors working with DXF drawings. It previews a dra
 - **Numbering in the order you choose** (N): click the points one after another or a whole line, and the list in the table follows
 - **Length of the selected line** from beginning to end, also when it is built from several pieces on one layer, or along the line through the clicked points A, B, C…; in metres from the file coordinates
 - **Texts**: add your own, move and turn them; texts of the drawing can be moved, turned, resized, changed or removed too, and shown larger or smaller
-- **Sheets** placed on the drawing by hand, any number of them printed together; a place for a title block can be left empty at the bottom
+- **Sheets** placed on the drawing by hand, any number of them printed together in the order you choose; a place for a title block can be left empty at the bottom
 - **Projects** (`.geoszkic`): points, numbers, texts, sheets and the view are saved without touching the DXF; the drawing can be replaced with a newer one and the program points out what no longer fits
 - **Several drawings**: another DXF can be attached, also from another coordinate system, and saved together
-- **Print and PDF** from A4 to A0 at any scale, with an optional frame, title block and coordinate list
+- **Print and PDF** from A4 to A0 at any scale, with an optional frame, title block, coordinate list and page numbers starting from any number
 - **Coordinate systems**: PL-2000 zones 5–8 and PL-1992, detected automatically
 - **Toolbar** divided into named groups: project, editing, view, drawing, points and printing
 - **Recent** drawings and projects on the start screen and in the File menu; the window layout and paper size are remembered

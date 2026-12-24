@@ -1,7 +1,9 @@
 #include "PrintDialog.h"
+#include "Fold.h"
 #include <QCheckBox>
 #include <QComboBox>
 #include <QDate>
+#include <QDesktopServices>
 #include <QDoubleSpinBox>
 #include <QElapsedTimer>
 #include <QFileDialog>
@@ -15,6 +17,8 @@
 #include <QPrintDialog>
 #include <QPushButton>
 #include <QSignalBlocker>
+#include <QSpinBox>
+#include <QUrl>
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
@@ -48,6 +52,16 @@ void drawMap(QPainter &p, double k, const Session &s, const PrintSettings &o, co
     renderDrawing(p, s, v, st);
 }
 
+// In the margin above the frame, so it takes no place from the drawing. index: page of this print, from 0
+void drawPageNumber(QPainter &p, double k, const PrintSettings &o, const Sheet &sh, int index)
+{
+    if (!o.numbers)
+        return;
+    p.setPen(Qt::black);
+    // printers leave out about 5 mm at the edge of the paper
+    drawCadText(p, QPointF(sh.page.center().x(), sh.page.top() - 1.7) * k, QStringLiteral("- %1 -").arg(o.first + index), 3 * k, 0, 1, 0);
+}
+
 void drawSurround(QPainter &p, double k, const Session &s, const PrintSettings &o, const Sheet &sh, int number)
 {
     const auto text = [&](double x, double y, const QString &t, double h, int al = 0) { drawCadText(p, {x * k, y * k}, t, h * k, 0, al, 0); };
@@ -56,6 +70,7 @@ void drawSurround(QPainter &p, double k, const Session &s, const PrintSettings &
     p.setPen(QPen(Qt::black, 0.3 * k));
     if (o.frame)
         p.drawRect(scaled(sh.map, k));
+    drawPageNumber(p, k, o, sh, number);
     if (!o.footer)
         return;
     p.drawRect(scaled(sh.foot, k));
@@ -116,7 +131,9 @@ void drawList(QPainter &p, double k, const Session &s, const PointModel &pts, co
     p.setPen(Qt::black);
     text(page.left(), page.top() + 4, QStringLiteral("Wykaz współrzędnych: %1").arg(o.title), 3.2);
     text(page.left(), page.top() + 9.5, QStringLiteral("Układ: %1").arg(crsName(s.outCrs())), 2.2);
-    text(page.right(), page.top() + 9.5, QStringLiteral("strona %1 z %2").arg(pg + 1).arg(l.pages), 2.2, 2);
+    drawPageNumber(p, k, o, sh, o.maps() + pg);
+    if (!o.numbers) // two different numbers on one page would be confusing
+        text(page.right(), page.top() + 9.5, QStringLiteral("strona %1 z %2").arg(pg + 1).arg(l.pages), 2.2, 2);
     for (int c = 0; c < l.cols; ++c) {
         const double x = page.left() + c * (l.colW + l.gap), nrW = l.colW * 0.22;
         const double w = (l.colW - nrW) / double(head.size() - 1);
@@ -382,6 +399,14 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     labels_->setChecked(o.labels);
     frame_->setChecked(o.frame);
     table_->setChecked(o.table);
+    numbers_ = new QCheckBox(QStringLiteral("Numeruj strony od"));
+    numbers_->setToolTip(QStringLiteral("Numer na środku nad ramką"));
+    numbers_->setChecked(o.numbers);
+    first_ = new QSpinBox;
+    first_->setRange(1, 9999);
+    first_->setValue(o.first);
+    first_->setToolTip(QStringLiteral("Numer pierwszej strony, np. 3, gdy szkice są dalszą częścią operatu"));
+    first_->setEnabled(o.numbers);
     table_->setEnabled(pts.rowCount() > 0);
     info_ = new QLabel;
     info_->setWordWrap(true);
@@ -405,6 +430,10 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     bottom->addWidget(space_);
     form->addRow(bottom);
     form->addRow(table_);
+    auto *pages = new QHBoxLayout;
+    pages->addWidget(numbers_);
+    pages->addWidget(first_, 1);
+    form->addRow(pages);
     form->addRow(QStringLiteral("Tytuł"), title_);
     auto *printBtn = new QPushButton(QStringLiteral("Drukuj…"));
     auto *pdfBtn = new QPushButton(QStringLiteral("Zapisz PDF…"));
@@ -412,8 +441,8 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     auto *left = new QVBoxLayout;
     left->addLayout(form);
     left->addWidget(info_);
-    left->addWidget(new QLabel(QStringLiteral("Drukowane warstwy")));
     auto *layers = new QListWidget;
+    left->addWidget(foldHead(QStringLiteral("Drukowane warstwy"), QStringLiteral("printLayers"), layers));
     layers->setMinimumHeight(90);
     for (const Session::LayerInfo &l : s.layerList()) {
         auto *i = new QListWidgetItem(l.name, layers);
@@ -425,6 +454,7 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
         update();
     });
     left->addWidget(layers, 1);
+    left->addSpacerItem(new QSpacerItem(0, 0, QSizePolicy::Minimum, QSizePolicy::Expanding)); // takes the place of a folded list
     left->addWidget(printBtn);
     left->addWidget(pdfBtn);
     left->addWidget(closeBtn);
@@ -462,8 +492,9 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     connect(title_, &QLineEdit::textChanged, this, changed);
     for (QComboBox *w : {paper_, orient_})
         connect(w, &QComboBox::currentIndexChanged, this, changed);
-    for (QCheckBox *w : {labels_, frame_, table_})
+    for (QCheckBox *w : {labels_, frame_, table_, numbers_})
         connect(w, &QCheckBox::toggled, this, changed);
+    connect(first_, &QSpinBox::valueChanged, this, changed);
     connect(foot_, &QComboBox::currentIndexChanged, this, changed);
     connect(space_, &QDoubleSpinBox::valueChanged, this, changed);
     connect(scale_, &QComboBox::activated, this, &PrintDialog::applyScale);
@@ -517,13 +548,18 @@ void PrintDialog::readControls()
     if (o_.paper != before.paper || o_.footer != before.footer || o_.space != before.space)
         keepTogether(before, s_.sketchScale(), o_, s_.sketchScale());
     o_.table = table_->isChecked();
+    o_.numbers = numbers_->isChecked();
+    o_.first = first_->value();
+    first_->setEnabled(o_.numbers);
 }
 
 PrintSettings PrintDialog::chosen() const
 {
     PrintSettings o = o_;
     if (o.maps() > 1 && range_->currentIndex() == 1) {
-        o.sheets = {o_.sheets[std::min(preview_->page(), o_.maps() - 1)]};
+        const int only = std::min(preview_->page(), o_.maps() - 1);
+        o.sheets = {o_.sheets[only]};
+        o.first += only; // printed alone it keeps its number
         o.table = false;
     }
     return o;
@@ -599,13 +635,25 @@ void PrintDialog::savePdf()
     const QFileInfo src(s_.path());
     const QString path = QFileDialog::getSaveFileName(this, QStringLiteral("Zapisz PDF"), src.absolutePath() + u'/' + src.completeBaseName() + QStringLiteral(".pdf"),
                                                       QStringLiteral("PDF (*.pdf)"));
-    if (path.isEmpty())
-        return;
+    if (!path.isEmpty())
+        savePdfAs(path);
+}
+
+void PrintDialog::savePdfAs(const QString &path)
+{
     QPrinter p(QPrinter::HighResolution);
     p.setOutputFormat(QPrinter::PdfFormat);
     p.setOutputFileName(path);
-    if (printSession(p, s_, pts_, chosen()).pages)
-        QMessageBox::information(this, QStringLiteral("PDF"), QStringLiteral("Zapisano %1").arg(QFileInfo(path).fileName()));
-    else
-        QMessageBox::warning(this, QStringLiteral("PDF"), QStringLiteral("Nie udało się zapisać pliku PDF."));
+    if (!printSession(p, s_, pts_, chosen()).pages) {
+        QMessageBox::warning(this, QStringLiteral("PDF"), QStringLiteral("Nie udało się zapisać pliku PDF. Jeśli jest otwarty w innym programie, zamknij go i spróbuj ponownie."));
+        return;
+    }
+    QMessageBox m(QMessageBox::Information, QStringLiteral("PDF"), QStringLiteral("Zapisano ") + QFileInfo(path).fileName(), QMessageBox::NoButton, this);
+    auto *open = m.addButton(QStringLiteral("Otwórz PDF"), QMessageBox::ActionRole);
+    auto *ok = m.addButton(QStringLiteral("OK"), QMessageBox::AcceptRole);
+    m.setDefaultButton(ok);
+    m.setEscapeButton(ok);
+    m.exec();
+    if (m.clickedButton() == open && !QDesktopServices::openUrl(QUrl::fromLocalFile(path)))
+        QMessageBox::warning(this, QStringLiteral("PDF"), QStringLiteral("Nie znaleziono programu do otwierania plików PDF."));
 }
