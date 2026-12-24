@@ -11,7 +11,7 @@
 class MapView : public QWidget {
     Q_OBJECT
 public:
-    enum Mode { Select, Points, Measure, Texts, Sheets };
+    enum Mode { Select, Points, Measure, Texts, Sheets, Numbers };
     explicit MapView(Session *s, QWidget *parent = nullptr);
 
     void setMode(Mode m);
@@ -50,6 +50,14 @@ public:
     int chosenSheet() const { return sheet_; }
     void turnSheet();   // the chosen one, or the next one
     void removeSheet();
+    // Numbers mode: points numbered so far, in file axes
+    struct Numbered {
+        QString nr;
+        QPointF at;
+    };
+    void setNumbered(const QVector<Numbered> &n);
+    // Shown under the invitation to open a file, until there is a drawing
+    void setStartPage(QWidget *w);
     const ViewBox &box() const { return v_; }
     const QVector<PlacedLabel> &labels(); // current label layout
 
@@ -68,6 +76,9 @@ signals:
     void textRemoved(MapView::TextRef t);
     void textSized(MapView::TextRef t, double factor);
     void sheetsChanged();
+    void numberPoint(int point);
+    void numberLine(const WholeLine &line, QPointF at); // file axes
+    void numberBack();
     void missed(); // click in points mode away from any vertex
     void cursorAt(QPointF world, bool valid);
 
@@ -105,7 +116,8 @@ private:
     QPointF grabOffset_;    // label centre minus cursor [m]
 
     int labelAt(QPointF at) const;
-    int pointAt(QPointF at) const;
+    int pointAt(QPointF at, double reach = 4) const; // reach: how far from the sign [px]
+    int numberAt(QPointF at) const;
     QVector<int> marked_;
     std::optional<Found> found_;
     void idleCursor(QPointF at);
@@ -123,6 +135,12 @@ private:
     int sheetAt(QPointF at) const;
     QPointF snapped(PrintSettings::Spot s, int skip) const; // edges stick to other sheets
     void drawSheets(QPainter &p) const;
+
+    QVector<Numbered> numbered_;
+    int hoverPoint_ = -1;
+    void drawNumbered(QPainter &p) const;
+
+    QWidget *startPage_ = nullptr;
 
     void redraw();
     void resetMeasure();

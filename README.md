@@ -23,6 +23,7 @@ A native desktop tool for surveyors working with DXF drawings. It previews a dra
 - **Polygons to lines** on a new layer, with shared sides output once and arcs kept as arcs
 - **Points** snapped to vertices or imported from TXT/CSV, saved on a layer you choose
 - **Point numbers** that avoid lines, texts, points and each other, and can be dragged; a number placed further away stands on a line joined to its point. The point sign (circle, dot or x), its size and colour can be chosen
+- **Numbering in the order you choose** (N): click the points one after another or a whole line, and the list in the table follows
 - **Length of the selected line** from beginning to end, also when it is built from several pieces on one layer, or along the line through the clicked points A, B, C…; in metres from the file coordinates
 - **Texts**: add your own, move and turn them; texts of the drawing can be moved, turned, resized, changed or removed too, and shown larger or smaller
 - **Sheets** placed on the drawing by hand, any number of them printed together; a place for a title block can be left empty at the bottom
@@ -30,6 +31,8 @@ A native desktop tool for surveyors working with DXF drawings. It previews a dra
 - **Several drawings**: another DXF can be attached, also from another coordinate system, and saved together
 - **Print and PDF** from A4 to A0 at any scale, with an optional frame, title block and coordinate list
 - **Coordinate systems**: PL-2000 zones 5–8 and PL-1992, detected automatically
+- **Toolbar** divided into named groups: project, editing, view, drawing, points and printing
+- **Recent** drawings and projects on the start screen and in the File menu; the window layout and paper size are remembered
 - **Undo and redo** (200 steps) and a recovery copy after a crash
 
 ## Quick start
@@ -160,6 +163,7 @@ The clearance is 0.18 of the number height, but at least 0.3 mm on paper. The se
 
 | Case | Value |
 |---|---|
+| Point lying on a line (hiding layers, numbering along a line) | 20 mm |
 | Same vertex when adding points or merging sides | 1 mm |
 | Same position when importing an existing number | 10 mm |
 | Closing a polyline with a repeated last vertex | 0.5 mm |

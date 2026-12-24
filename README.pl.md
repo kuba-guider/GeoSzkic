@@ -23,6 +23,7 @@ Natywny program dla geodetów do pracy z rysunkami DXF. Pokazuje rysunek, rozbij
 - **Poligony → linie** na nowej warstwie; wspólne boki powstają raz, a łuki pozostają łukami
 - **Punkty** przyciągane do załamań lub wczytywane z TXT/CSV, zapisywane na wybranej warstwie
 - **Numery punktów**, które omijają linie, opisy, punkty i siebie nawzajem, i które można przeciągać; numer ustawiony dalej stoi na kresce połączonej z punktem. Znak punktu (kółko, kropka lub krzyżyk), jego wielkość i kolor są do wyboru
+- **Numeracja w wybranej kolejności** (N): klikaj punkty po kolei albo całą linię, a wykaz w tabeli ułoży się tak samo
 - **Długość zaznaczonej linii** od początku do końca, także złożonej z kilku kawałków na jednej warstwie, albo suma odcinków między klikniętymi punktami A, B, C…; w metrach ze współrzędnych pliku
 - **Teksty**: własne można wstawiać, przesuwać i obracać; teksty z rysunku też można przesunąć, obrócić, powiększyć, zmienić lub usunąć oraz pokazać większe albo mniejsze
 - **Arkusze** ustawiane ręcznie na rysunku, dowolna liczba drukowana razem; na dole można zostawić puste miejsce na tabelkę
@@ -30,6 +31,8 @@ Natywny program dla geodetów do pracy z rysunkami DXF. Pokazuje rysunek, rozbij
 - **Kilka rysunków**: można dołączyć drugi DXF, także z innego układu, i zapisać je razem
 - **Wydruk i PDF** od A4 do A0 w dowolnej skali, z opcjonalną ramką, tabelką i wykazem współrzędnych
 - **Układy współrzędnych**: PL-2000 strefy 5–8 i PL-1992, rozpoznawane automatycznie
+- **Górny pasek** podzielony na podpisane grupy: Projekt, Edycja, Widok, Rysunek, Punkty i Drukowanie
+- **Ostatnio otwierane** rysunki i projekty na ekranie startowym i w menu Plik; układ okna i format papieru są pamiętane
 - **Cofanie i ponawianie** (200 kroków) oraz kopia robocza na wypadek awarii
 
 ## Szybki start
@@ -160,6 +163,7 @@ Odstęp wynosi 0,18 wysokości numeru, ale co najmniej 0,3 mm na papierze. Algor
 
 | Przypadek | Wartość |
 |---|---|
+| Punkt leżący na linii (ukrywanie warstw, numeracja wzdłuż linii) | 20 mm |
 | Ten sam wierzchołek przy dodawaniu punktów i łączeniu boków | 1 mm |
 | To samo położenie przy imporcie istniejącego numeru | 10 mm |
 | Domknięcie polilinii powtórzonym ostatnim wierzchołkiem | 0,5 mm |

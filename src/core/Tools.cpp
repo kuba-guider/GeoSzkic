@@ -116,6 +116,86 @@ void addPoints(QVector<SurveyPoint> &pts, const QVector<Vertex> &vs, const QStri
         *added = count;
 }
 
+QVector<int> giveNumbers(QVector<SurveyPoint> &pts, QVector<int> who, const QString &prefix, int start, int after)
+{
+    for (qsizetype n = 0; n < who.size(); ++n) {
+        const QString nr = prefix + QString::number(start + n);
+        const int i = who[n];
+        int to = i;
+        const auto holder = std::find_if(pts.cbegin(), pts.cend(), [&](const SurveyPoint &p) { return p.nr == nr; });
+        if (holder != pts.cend() && holder - pts.cbegin() != i) {
+            to = int(holder - pts.cbegin());
+            std::swap(pts[i], pts[to]);
+            std::swap(pts[i].nr, pts[to].nr); // the numbers stay in their rows
+            for (qsizetype k = n + 1; k < who.size(); ++k)
+                if (who[k] == to)
+                    who[k] = i;
+        } else {
+            pts[i].nr = nr;
+            if (after >= 0 && after + 1 != i) {
+                to = i > after ? after + 1 : after;
+                pts.move(i, to);
+                for (qsizetype k = 0; k < who.size(); ++k)
+                    if (k != n && i > to && who[k] >= to && who[k] < i)
+                        ++who[k];
+                    else if (k != n && i < to && who[k] > i && who[k] <= to)
+                        --who[k];
+            }
+        }
+        who[n] = after = to;
+    }
+    return who;
+}
+
+QVector<int> pointsAlong(const WholeLine &line, const QVector<QPointF> &pts, QPointF from, bool mirrored)
+{
+    constexpr double tol = 0.02; // as in layersAtPoints()
+    // the distance from the line and from its beginning
+    const auto place = [&](QPointF p) {
+        double best = 1e300, at = 0, done = 0;
+        for (qsizetype k = 1; k < line.pts.size(); ++k) {
+            const QPointF a = line.pts[k - 1], ab = line.pts[k] - a;
+            const double sq = QPointF::dotProduct(ab, ab), len = std::sqrt(sq);
+            const double t = sq > 0 ? std::clamp(QPointF::dotProduct(p - a, ab) / sq, 0.0, 1.0) : 0;
+            const QPointF q = p - a - ab * t;
+            if (const double d = std::hypot(q.x(), q.y()); d < best - 1e-9)
+                best = d, at = done + t * len;
+            done += len;
+        }
+        return std::pair(best, at);
+    };
+    QVector<std::pair<double, int>> on;
+    for (int i = 0; i < pts.size(); ++i)
+        if (line.box.adjusted(-tol, -tol, tol, tol).contains(pts[i]))
+            if (const auto [d, at] = place(pts[i]); d <= tol)
+                on.push_back({at, i});
+    std::sort(on.begin(), on.end());
+    if (on.isEmpty())
+        return {};
+    if (line.closed) {
+        double area = 0;
+        const QPointF o = line.pts[0];
+        for (qsizetype k = 1; k < line.pts.size(); ++k) {
+            const QPointF a = line.pts[k - 1] - o, b = line.pts[k] - o;
+            area += a.x() * b.y() - a.y() * b.x();
+        }
+        if ((area > 0) != mirrored)
+            std::reverse(on.begin(), on.end());
+        const auto dist = [&](const std::pair<double, int> &p) { return std::hypot(pts[p.second].x() - from.x(), pts[p.second].y() - from.y()); };
+        std::rotate(on.begin(), std::min_element(on.begin(), on.end(), [&](const auto &a, const auto &b) { return dist(a) < dist(b); }), on.end());
+    } else {
+        double all = 0;
+        for (qsizetype k = 1; k < line.pts.size(); ++k)
+            all += std::hypot(line.pts[k].x() - line.pts[k - 1].x(), line.pts[k].y() - line.pts[k - 1].y());
+        if (place(from).second > all / 2)
+            std::reverse(on.begin(), on.end());
+    }
+    QVector<int> r;
+    for (const auto &p : std::as_const(on))
+        r.push_back(p.second);
+    return r;
+}
+
 QVector<QVector<int>> layersAtPoints(const Drawing &d, const QVector<AddedLayer> &added, const QVector<SurveyPoint> &pts)
 {
     constexpr double tol = 0.02; // coordinates are often rounded to 1 cm

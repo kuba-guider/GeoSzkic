@@ -48,6 +48,14 @@ qt_add_resources(geoui icons PREFIX /icons BASE src/ui/icons FILES
   src/ui/icons/save.png
   src/ui/icons/select.png
   src/ui/icons/points.png
+  src/ui/icons/numbers.png
+  src/ui/icons/renumber.png
+  src/ui/icons/arrange.png
+  src/ui/icons/copy.png
+  src/ui/icons/to-layer.png
+  src/ui/icons/delete.png
+  src/ui/icons/points-in.png
+  src/ui/icons/points-out.png
   src/ui/icons/lines.png
   src/ui/icons/fit.png
   src/ui/icons/lengths.png

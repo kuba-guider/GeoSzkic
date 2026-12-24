@@ -6,6 +6,7 @@
 #include <QMouseEvent>
 #include <QNativeGestureEvent>
 #include <QWheelEvent>
+#include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
 #include <utility>
@@ -62,6 +63,8 @@ void MapView::setMode(Mode m)
     textDrag_ = None;
     sheet_ = -1;
     sheetDrag_ = false;
+    numbered_.clear();
+    hoverPoint_ = -1;
     setCursor(m != Select ? Qt::CrossCursor : Qt::ArrowCursor);
     update();
 }
@@ -302,6 +305,61 @@ void MapView::drawMeasure(QPainter &p) const
         tag(scr(spots_.last().p) + QPointF(0, 26), QStringLiteral("razem %1 m").arg(measured(), 0, 'f', 2), 10);
 }
 
+void MapView::setNumbered(const QVector<Numbered> &n)
+{
+    numbered_ = n;
+    hoverPoint_ = -1;
+    update();
+}
+
+void MapView::drawNumbered(QPainter &p) const
+{
+    const QColor blue(0, 110, 255);
+    const auto scr = [&](QPointF q) { return v_.toScreen(s_->toWorld(q)); };
+    p.setRenderHint(QPainter::Antialiasing);
+    if (hoverPoint_ >= 0 && hoverPoint_ < s_->state().points.size()) {
+        p.setPen(QPen(blue, 2));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(scr(s_->state().points[hoverPoint_].v.p()), 9, 9);
+    }
+    const QRectF view = QRectF(rect()).adjusted(-30, -30, 30, 30);
+    p.setPen(QPen(blue, 1.5, Qt::DashLine));
+    for (qsizetype i = 1; i < numbered_.size(); ++i) {
+        const QPointF a = scr(numbered_[i - 1].at), b = scr(numbered_[i].at);
+        if (view.intersects(QRectF(a, b).normalized().adjusted(-1, -1, 1, 1)))
+            p.drawLine(a, b);
+    }
+    // The last number is always shown, the others where there is room for them
+    QVector<QRectF> taken;
+    for (qsizetype i = numbered_.size() - 1; i >= 0; --i) {
+        const QPointF c = scr(numbered_[i].at);
+        if (!view.contains(c))
+            continue;
+        p.setPen(QPen(Qt::white, 1));
+        p.setBrush(blue);
+        p.drawEllipse(c, 4, 4);
+        const double h = 9, w = cadTextWidth(numbered_[i].nr, h);
+        const QRectF r(c.x() - w / 2 - 5, c.y() - h - 17, w + 10, h + 8);
+        if (taken.size() > 300 || std::any_of(taken.cbegin(), taken.cend(), [&](const QRectF &t) { return t.intersects(r); }))
+            continue;
+        taken.push_back(r);
+        p.setPen(Qt::NoPen);
+        p.drawRoundedRect(r, 4, 4);
+        p.setPen(Qt::white);
+        drawCadText(p, r.center(), numbered_[i].nr, h, 0, 1, 1);
+    }
+}
+
+void MapView::setStartPage(QWidget *w)
+{
+    startPage_ = w;
+    auto *l = new QVBoxLayout(this);
+    l->setSizeConstraint(QLayout::SetNoConstraint); // a long name must not widen the window
+    l->addStretch(2);
+    l->addWidget(w, 0, Qt::AlignHCenter);
+    l->addStretch(1);
+}
+
 void MapView::redraw()
 {
     dirty_ = true;
@@ -363,7 +421,8 @@ void MapView::paintEvent(QPaintEvent *)
         QFont f = font();
         f.setPointSizeF(f.pointSizeF() + 4);
         p.setFont(f);
-        p.drawText(rect(), Qt::AlignCenter, QStringLiteral("Przeciągnij tu plik DXF\nalbo kliknij „Otwórz DXF”"));
+        const bool list = startPage_ && startPage_->isVisible();
+        p.drawText(list ? QRect(0, 0, width(), startPage_->y() - 24) : rect(), list ? Qt::AlignHCenter | Qt::AlignBottom : Qt::AlignCenter, QStringLiteral("Przeciągnij tu plik DXF\nalbo kliknij „Otwórz DXF”"));
         return;
     }
     if (dirty_) {
@@ -427,6 +486,8 @@ void MapView::paintEvent(QPaintEvent *)
         drawTexts(p);
     if (mode_ == Sheets)
         drawSheets(p);
+    if (mode_ == Numbers)
+        drawNumbered(p);
     if (snap_) {
         p.setRenderHint(QPainter::Antialiasing);
         p.setPen(QPen(QColor(0, 110, 255), 2));
@@ -445,6 +506,8 @@ void MapView::mousePressEvent(QMouseEvent *e)
 {
     if (mode_ == Measure && e->button() == Qt::RightButton)
         return undoMeasure();
+    if (mode_ == Numbers && e->button() == Qt::RightButton)
+        return emit numberBack();
     pressed_ = s_->hasDrawing() && (e->button() == Qt::LeftButton || e->button() == Qt::MiddleButton);
     drag_ = false;
     press_ = last_ = e->position();
@@ -504,6 +567,9 @@ void MapView::mouseMoveEvent(QMouseEvent *e)
     } else if (mode_ == Points || mode_ == Measure) {
         snap_ = findSnap(at);
         update();
+    } else if (mode_ == Numbers) {
+        if (const int i = numberAt(at); i != std::exchange(hoverPoint_, i))
+            update();
     } else if (mode_ == Texts) {
         hoverText_ = textAt(at);
         const QPointF h = text_.valid() ? textHandle() - at : QPointF(1e9, 0);
@@ -565,6 +631,12 @@ void MapView::mouseReleaseEvent(QMouseEvent *e)
         update();
     } else if (mode_ == Measure) {
         measureAt(e->position());
+    } else if (mode_ == Numbers) {
+        const QPointF at = s_->toFile(v_.toWorld(e->position()));
+        if (const int i = numberAt(e->position()); i >= 0)
+            emit numberPoint(i);
+        else if (const int l = lineAt(at, 10 / v_.scale); l >= 0)
+            emit numberLine(WholeLine(lines()[l]), at);
     } else if (mode_ == Points) {
         if (const auto v = findSnap(e->position()))
             emit vertexClicked(*v);
@@ -582,6 +654,7 @@ void MapView::leaveEvent(QEvent *)
 {
     ghost_.reset();
     hoverText_ = {};
+    hoverPoint_ = -1;
     snap_.reset();
     update();
     emit cursorAt({}, false);
@@ -632,7 +705,7 @@ void MapView::idleCursor(QPointF at)
 
 void MapView::contextMenuEvent(QContextMenuEvent *e)
 {
-    if (mode_ == Measure) // there the right button takes back a point
+    if (mode_ == Measure || mode_ == Numbers) // there the right button takes back a point
         return;
     QMenu m(this);
     const auto add = [&](const QString &t, auto fn) { connect(m.addAction(t), &QAction::triggered, this, fn); };
@@ -668,9 +741,16 @@ void MapView::contextMenuEvent(QContextMenuEvent *e)
         m.exec(e->globalPos());
 }
 
-int MapView::pointAt(QPointF at) const
+// A little further than elsewhere: a click next to a point must not number a whole line
+int MapView::numberAt(QPointF at) const
 {
-    const double tol = std::max(2.0, labelSize(*s_, s_->sketchScale(), s_->labelMm()).marker * v_.scale) + 4;
+    const int i = pointAt(at, 12);
+    return i >= 0 ? i : labelAt(at);
+}
+
+int MapView::pointAt(QPointF at, double reach) const
+{
+    const double tol = std::max(2.0, labelSize(*s_, s_->sketchScale(), s_->labelMm()).marker * v_.scale) + reach;
     const QVector<bool> visible = s_->visiblePoints();
     double best = tol;
     int r = -1;

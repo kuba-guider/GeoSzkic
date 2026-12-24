@@ -1,5 +1,6 @@
 #pragma once
 #include "Drawing.h"
+#include "Measure.h"
 #include <QHash>
 
 struct LinesOptions {
@@ -35,4 +36,11 @@ QVector<Vertex> collectVertices(const Drawing &d, const QVector<int> &prims);
 QVector<QVector<int>> layersAtPoints(const Drawing &d, const QVector<AddedLayer> &added, const QVector<SurveyPoint> &pts);
 // The next free point number.
 QString nextNumber(const QVector<SurveyPoint> &pts, const QString &prefix, int start);
+// Gives the points consecutive numbers from `start`, in the order of `who`, and returns their new
+// rows. A point that already has such a number takes the old number and row of the other one, so
+// numbers stay unique and the list in order. after: the row to continue from, or -1.
+QVector<int> giveNumbers(QVector<SurveyPoint> &pts, QVector<int> who, const QString &prefix, int start, int after = -1);
+// The points lying on a line, from its end closer to `from`. An outline starts at the point closest
+// to `from` and goes clockwise; mirrored: the drawing is shown with its axes swapped.
+QVector<int> pointsAlong(const WholeLine &line, const QVector<QPointF> &pts, QPointF from, bool mirrored = false);
 void addPoints(QVector<SurveyPoint> &pts, const QVector<Vertex> &v, const QString &prefix, int start, int *added);
