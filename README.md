@@ -21,7 +21,8 @@ A native desktop tool for surveyors working with DXF drawings. It previews a dra
 - **Hiding a layer**, e.g. one cable, also hides the points that lie on it
 - **Search** (Ctrl+F) for texts of the drawing and point numbers
 - **Polygons to lines** on a new layer, with shared sides output once and arcs kept as arcs
-- **Points** snapped to vertices or imported from TXT/CSV, saved on a layer you choose
+- **Points** snapped to vertices (W), placed anywhere on a line (L) or anywhere at all, or imported from TXT/CSV, saved on a layer you choose
+- **Points for staking out**: every vertex, and long sides divided into equal parts of e.g. at most 40 m
 - **Point numbers** that avoid lines, texts, points and each other, and can be dragged; a number placed further away stands on a line joined to its point. The point sign (circle, dot or x), its size and colour can be chosen
 - **Numbering in the order you choose** (N): click the points one after another or a whole line, and the list in the table follows
 - **Length of the selected line** from beginning to end, also when it is built from several pieces on one layer, or along the line through the clicked points A, B, C…; in metres from the file coordinates
@@ -208,6 +209,8 @@ The GitHub workflow `.github/workflows/windows.yml` runs the same script for `ma
 ### Packaging for macOS
 
 `packaging/build-mac.sh [output.app]` builds a release, bundles Qt and PROJ with `macdeployqt`, rewrites the remaining Homebrew library paths and applies an ad-hoc signature. The default output is `dist/GeoSzkic.app`.
+
+After raising the version, run `python3 packaging/icon/make_icon.py` (needs PyMuPDF): the icon carries the version number.
 
 The app needs an Apple Silicon Mac and at least the macOS version the Homebrew libraries were built for (currently 26). Supporting older systems means building against the official Qt packages. Without an Apple Developer signature, macOS warns when the app is opened on another Mac.
 

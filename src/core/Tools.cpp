@@ -81,6 +81,84 @@ QVector<Vertex> collectVertices(const Drawing &d, const QVector<int> &prims)
     return out;
 }
 
+QVector<Vertex> stakeVertices(const Drawing &d, const QVector<WholeLine> &lines, double spacing)
+{
+    // 2 cm over the spacing is still the spacing: coordinates are rounded
+    const auto parts = [&](double length) { return std::clamp(int(std::ceil((length - 0.02) / std::max(spacing, 0.1))), 1, 100'000); };
+    QVector<Vertex> out;
+    PointIndex all;
+    for (const WholeLine &l : lines) {
+        QVector<Vertex> on;
+        PointIndex here;
+        const auto put = [&](const Vertex &v) {
+            if (here.find(v) < 0) {
+                here.insert(v, int(on.size()));
+                on.push_back(v);
+            }
+        };
+        const auto side = [&](const Segment &s) {
+            put(s.a);
+            const QPointF a = s.a.p(), ab = s.b.p() - a;
+            const int n = parts(bulgeLength(a, s.b.p(), s.bulge));
+            for (int i = 1; i < n; ++i) {
+                const double t = double(i) / n;
+                QPointF q = a + ab * t;
+                if (std::abs(s.bulge) > 1e-9) {
+                    const double k = (1 - s.bulge * s.bulge) / (4 * s.bulge), turn = 4 * std::atan(s.bulge) * t;
+                    const QPointF o = a + ab / 2 + QPointF(-ab.y(), ab.x()) * k, r = a - o;
+                    q = o + QPointF(r.x() * std::cos(turn) - r.y() * std::sin(turn), r.x() * std::sin(turn) + r.y() * std::cos(turn));
+                }
+                put({q.x(), q.y(), s.a.z + (s.b.z - s.a.z) * t});
+            }
+            put(s.b);
+        };
+        for (const int i : l.prims) {
+            const Prim &p = d.prims[i];
+            const qsizetype n = p.verts.size();
+            if (n >= 2 && (p.bulge.size() == n || p.pts.size() == 2)) {
+                for (qsizetype k = 0; k < (p.closed ? n : n - 1); ++k)
+                    side({p.verts[k], p.verts[(k + 1) % n], p.bulge.value(k)});
+                continue;
+            }
+            // an arc, a circle or a smooth curve: divided along its length
+            for (const Vertex &v : p.verts)
+                put(v);
+            double length = 0;
+            for (qsizetype k = 1; k < p.pts.size(); ++k)
+                length += std::hypot(p.pts[k].x() - p.pts[k - 1].x(), p.pts[k].y() - p.pts[k - 1].y());
+            const int m = parts(length);
+            double done = 0;
+            int next = p.verts.isEmpty() && m > 1 ? 0 : 1; // a circle has no beginning of its own
+            for (qsizetype k = 1; k < p.pts.size() && next < m; ++k) {
+                const QPointF a = p.pts[k - 1], ab = p.pts[k] - a;
+                const double len = std::hypot(ab.x(), ab.y());
+                for (; next < m && length * next / m <= done + len && len > 0; ++next)
+                    put(nearestOn(p, a + ab * ((length * next / m - done) / len)).v);
+                done += len;
+            }
+        }
+        for (const Segment &g : l.segs)
+            side(g);
+        // the pieces of a line come in any direction
+        QVector<QPointF> places;
+        for (const Vertex &v : std::as_const(on))
+            places << v.p();
+        QVector<int> order = l.pts.isEmpty() ? QVector<int>() : pointsAlong(l, places, l.pts[0]);
+        QVector<bool> used(on.size(), false);
+        for (const int i : std::as_const(order))
+            used[i] = true;
+        for (int i = 0; i < on.size(); ++i)
+            if (!used[i])
+                order << i;
+        for (const int i : std::as_const(order))
+            if (all.find(on[i]) < 0) {
+                all.insert(on[i], int(out.size()));
+                out.push_back(on[i]);
+            }
+    }
+    return out;
+}
+
 QString nextNumber(const QVector<SurveyPoint> &pts, const QString &prefix, int start)
 {
     QSet<QString> used;

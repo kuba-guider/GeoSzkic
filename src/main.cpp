@@ -47,7 +47,7 @@ int main(int argc, char **argv)
     App app(argc, argv);
     App::setApplicationName(QStringLiteral("GeoSzkic"));
     App::setOrganizationName(QStringLiteral("GeoSzkic"));
-    App::setApplicationVersion(QStringLiteral("0.3.0"));
+    App::setApplicationVersion(QStringLiteral("0.4.0"));
     takeOldSettings();
     QLocale::setDefault(QLocale(QLocale::Polish, QLocale::Poland));
     MainWindow w;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(GeoSzkic VERSION 0.3.0 LANGUAGES CXX)
+project(GeoSzkic VERSION 0.4.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -48,6 +48,8 @@ qt_add_resources(geoui icons PREFIX /icons BASE src/ui/icons FILES
   src/ui/icons/save.png
   src/ui/icons/select.png
   src/ui/icons/points.png
+  src/ui/icons/snap-corner.png
+  src/ui/icons/snap-line.png
   src/ui/icons/numbers.png
   src/ui/icons/renumber.png
   src/ui/icons/arrange.png

@@ -642,6 +642,146 @@ private slots:
         lap("punkt B");
     }
 
+    void pointsAnywhere()
+    {
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        MapView *m = map(w);
+        QAction *corners = nullptr, *lines = nullptr, *add = nullptr;
+        for (QAction *a : w.actions()) {
+            if (a->text() == QStringLiteral("Łap wierzchołki"))
+                corners = a;
+            if (a->text() == QStringLiteral("Łap linie"))
+                lines = a;
+            if (a->text() == QStringLiteral("Dodawanie punktów"))
+                add = a;
+        }
+        QVERIFY(corners && lines && add && corners->isChecked() && !lines->isChecked());
+        add->trigger();
+        m->fit();
+        const auto &points = [&]() -> const QVector<SurveyPoint> & { return w.session.state().points; };
+        const auto px = [&](QPointF p) { return m->box().toScreen(w.session.toWorld(p)).toPoint(); };
+        const auto click = [&](QPoint at, Qt::KeyboardModifiers k = {}) {
+            const auto n = points().size();
+            QTest::mouseMove(m, at);
+            QTest::mouseClick(m, Qt::LeftButton, k, at);
+            return points().size() == n + 1;
+        };
+        const auto away = [&](QPointF p) { // from the closest line
+            double r = 1e300;
+            for (const Prim &q : w.session.drawing().prims)
+                if (q.type == Prim::Path)
+                    r = std::min(r, nearestOn(q, p).dist);
+            return r;
+        };
+        // the outline of the whole area: a long side with nothing else beside it
+        const Prim *zone = nullptr;
+        for (const Prim &p : w.session.drawing().prims)
+            if (w.session.drawing().layers[p.layer].name == QStringLiteral("ZAKRES"))
+                zone = &p;
+        QVERIFY(zone);
+        const QPointF a = zone->verts[0].p(), b = zone->verts[1].p(), third = a + (b - a) * 0.37;
+        const QPoint beside = px(third) + QPoint(3, 3);
+        QVERIFY(w.statusBar()->currentMessage().contains(QStringLiteral("załamanie")));
+        QVERIFY(!click(beside)); // corners only, as before
+        lines->trigger();
+        QVERIFY(click(beside));
+        QVERIFY(away(points().last().v.p()) < 1e-6);
+        QVERIFY(std::hypot(points().last().v.x - third.x(), points().last().v.y - third.y()) * m->box().scale < 8);
+        shot(w, "point_on_line.png");
+        QVERIFY(click(px(a) + QPoint(4, 2))); // both: close to a corner it wins
+        QCOMPARE(points().last().v.p(), a);
+        corners->trigger();
+        QVERIFY(click(px(b + (a - b) * (9 / m->box().scale / std::hypot(a.x() - b.x(), a.y() - b.y()))))); // lines only: next to the corner, not on it
+        QVERIFY(points().last().v.p() != b);
+        QVERIFY(away(points().last().v.p()) < 1e-6);
+        // far from every line the closest one is still found
+        const QPoint far(4, m->height() / 2);
+        QVERIFY(click(far));
+        QVERIFY(away(points().last().v.p()) < 1e-6);
+        // neither: exactly there, in whole centimetres
+        lines->trigger();
+        QVERIFY(w.statusBar()->currentMessage().contains(QStringLiteral("Shift")));
+        const QPoint free = far + QPoint(20, 60);
+        QVERIFY(click(free));
+        const QPointF p = points().last().v.p(), want = w.session.toFile(m->box().toWorld(free));
+        QVERIFY(std::hypot(p.x() - want.x(), p.y() - want.y()) < 0.008);
+        QVERIFY(std::abs(p.x() * 100 - std::round(p.x() * 100)) < 1e-5 && away(p) > 0.5);
+        shot(w, "point_free.png");
+        // with Shift: on the closest line
+        QVERIFY(click(free + QPoint(0, 40), Qt::ShiftModifier));
+        QVERIFY(away(points().last().v.p()) < 1e-6);
+        // a point on a line hides with it, one beside the lines does not
+        const auto n = points().size();
+        w.session.setLayerVisible(QStringLiteral("ZAKRES"), false);
+        const QVector<bool> seen = w.session.visiblePoints();
+        QVERIFY(!seen[0]);
+        QVERIFY(seen[n - 2]);
+        // a hidden line does not catch points
+        QVERIFY(click(beside, Qt::ShiftModifier));
+        QVERIFY(std::hypot(points().last().v.x - third.x(), points().last().v.y - third.y()) > 0.5);
+        // the next start is with the corners
+        MainWindow again;
+        for (QAction *x : again.actions()) {
+            if (x->text() == QStringLiteral("Łap wierzchołki"))
+                QVERIFY(x->isChecked());
+            if (x->text() == QStringLiteral("Łap linie"))
+                QVERIFY(!x->isChecked());
+        }
+    }
+
+    void stakingPoints()
+    {
+        const auto press = [](MainWindow &w) {
+            for (QPushButton *b : w.findChildren<QPushButton *>())
+                if (b->text() == QStringLiteral("Dodaj punkty do tyczenia"))
+                    b->click();
+        };
+        const auto spacing = [](MainWindow &w) {
+            for (QSpinBox *b : w.findChildren<QSpinBox *>())
+                if (b->suffix() == QStringLiteral(" m"))
+                    return b;
+            return static_cast<QSpinBox *>(nullptr);
+        };
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        QVERIFY(spacing(w));
+        QCOMPARE(spacing(w)->value(), 40);
+        w.addAllVertices();
+        const auto corners = w.session.state().points;
+        w.session.undo();
+        press(w);
+        const auto all = w.session.state().points;
+        QVERIFY(all.size() > corners.size());
+        QVERIFY(w.statusBar()->currentMessage().contains(QStringLiteral("pośrednie: %1").arg(all.size() - corners.size())));
+        PointIndex idx;
+        for (const SurveyPoint &p : all)
+            idx.insert(p.v, 1);
+        for (const SurveyPoint &p : corners) // nothing is missing
+            QVERIFY(idx.find(p.v) >= 0);
+        shot(w, "stakes.png");
+        press(w); // a second time adds nothing
+        QCOMPARE(w.session.state().points.size(), all.size());
+        w.session.undo(); // one step
+        QVERIFY(w.session.state().points.isEmpty());
+        // only the selected line
+        MapView *m = map(w);
+        m->fit();
+        const Prim &z = w.session.drawing().prims.last();
+        QTest::mouseClick(m, Qt::LeftButton, {}, m->box().toScreen((z.pts[0] + z.pts[1]) / 2).toPoint());
+        QCOMPARE(w.session.selected().size(), 1);
+        spacing(w)->setValue(10);
+        press(w);
+        for (const SurveyPoint &p : w.session.state().points)
+            QVERIFY(nearestOn(z, p.v.p()).dist < 0.001);
+        for (qsizetype i = 1; i < w.session.state().points.size(); ++i)
+            QVERIFY(QLineF(w.session.state().points[i - 1].v.p(), w.session.state().points[i].v.p()).length() < 10.03);
+        MainWindow again;
+        QCOMPARE(spacing(again)->value(), 10); // remembered
+    }
+
     void numberInOrder()
     {
         MainWindow w;
@@ -945,7 +1085,7 @@ private slots:
                 QVERIFY(std::abs(c.lightness() - w.palette().color(QPalette::WindowText).lightness()) < 10);
                 QVERIFY(a->toolTip().startsWith(QStringLiteral("<b>") + a->text().toHtmlEscaped()));
             }
-            QCOMPARE(n, 18);
+            QCOMPARE(n, 20);
         };
         QStringList groups;
         for (const QLabel *l : bar->findChildren<QLabel *>())

@@ -45,6 +45,8 @@ if (-not $crt) { throw 'Visual C++ runtime not found' }
 Copy-Item "$($crt.FullName)\*.dll" $app
 
 $version = (Select-String -Path CMakeLists.txt -Pattern 'project\(GeoSzkic VERSION ([\d.]+)').Matches[0].Groups[1].Value
+# The icon carries the version number
+if ((Get-Content packaging\icon\icon.svg -Raw) -notlike ('*>' + ($version -replace '\.\d+$', '') + '</text>*')) { throw 'The icon shows another version: run packaging/icon/make_icon.py' }
 $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
 if (-not (Test-Path $iscc)) { throw 'Inno Setup 6 not found' }
 Run $iscc "/DAppVersion=$version" packaging\installer.iss

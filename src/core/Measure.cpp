@@ -5,6 +5,7 @@
 #include <QSet>
 #include <algorithm>
 #include <cmath>
+#include <numbers>
 #include <limits>
 #include <queue>
 
@@ -76,6 +77,68 @@ private:
     PointIndex index_;
 };
 } // namespace
+
+NearPlace nearestOn(const Segment &s, QPointF p)
+{
+    const QPointF a = s.a.p(), b = s.b.p(), ab = b - a;
+    const double sq = QPointF::dotProduct(ab, ab);
+    double t = sq > 0 ? std::clamp(QPointF::dotProduct(p - a, ab) / sq, 0.0, 1.0) : 0;
+    QPointF q = a + ab * t;
+    if (std::abs(s.bulge) > 1e-9 && sq > 1e-18) {
+        const double k = (1 - s.bulge * s.bulge) / (4 * s.bulge), full = 2 * std::numbers::pi;
+        const QPointF o = (a + b) / 2 + QPointF(-ab.y(), ab.x()) * k, oa = a - o, op = p - o;
+        const double sweep = 4 * std::atan(s.bulge), far = std::hypot(op.x(), op.y());
+        double turn = std::atan2(op.y(), op.x()) - std::atan2(oa.y(), oa.x()); // from a, the way the arc goes
+        turn = std::fmod(s.bulge > 0 ? turn : -turn, full);
+        turn = turn < 0 ? turn + full : turn;
+        if (far > 1e-12 && turn <= std::abs(sweep)) {
+            t = turn / std::abs(sweep);
+            q = o + op * (std::hypot(oa.x(), oa.y()) / far);
+        } else {
+            t = dist(p, a) <= dist(p, b) ? 0 : 1;
+            q = t > 0 ? b : a;
+        }
+    }
+    return {{q.x(), q.y(), s.a.z + (s.b.z - s.a.z) * t}, dist(p, q)};
+}
+
+NearPlace nearestOn(const Prim &l, QPointF p)
+{
+    NearPlace r;
+    const auto take = [&](const NearPlace &n) {
+        if (n.dist < r.dist)
+            r = n;
+    };
+    const qsizetype n = l.verts.size();
+    if (isPolyline(l) || (n == 2 && l.pts.size() == 2)) {
+        for (qsizetype i = 0; i < (l.closed ? n : n - 1); ++i)
+            take(nearestOn(Segment{l.verts[i], l.verts[(i + 1) % n], l.bulge.value(i)}, p));
+        return r;
+    }
+    qsizetype at = 0;
+    for (qsizetype i = 1; i < l.pts.size(); ++i) {
+        const QPointF a = l.pts[i - 1], b = l.pts[i];
+        const NearPlace c = nearestOn(Segment{{a.x(), a.y(), 0}, {b.x(), b.y(), 0}, 0}, p);
+        if (c.dist < r.dist)
+            r = c, at = i;
+    }
+    if (at && isSimple(l) && l.pts.size() > 3) { // a circle, an arc or a smooth curve: from the chord to the curve
+        const qsizetype m = std::clamp<qsizetype>(at, 1, l.pts.size() - 2);
+        const QPointF a = l.pts[m - 1], b = l.pts[m] - a, c = l.pts[m + 1] - a, f = r.v.p();
+        const double det = 2 * (b.x() * c.y() - b.y() * c.x()), chord = dist(l.pts[at], l.pts[at - 1]);
+        if (std::abs(det) > 1e-12 && dist(f, l.pts.first()) > 1e-9 && dist(f, l.pts.last()) > 1e-9) {
+            const double bb = QPointF::dotProduct(b, b), cc = QPointF::dotProduct(c, c);
+            const QPointF o = a + QPointF((c.y() * bb - b.y() * cc) / det, (b.x() * cc - c.x() * bb) / det), of = f - o;
+            const double len = std::hypot(of.x(), of.y());
+            if (len > 1e-9) {
+                const QPointF q = o + of * (dist(o, a) / len);
+                if (dist(q, f) < chord)
+                    r = {{q.x(), q.y(), l.verts.isEmpty() ? 0 : l.verts[0].z}, dist(p, q)};
+            }
+        }
+    }
+    return r;
+}
 
 QVector<WholeLine> wholeLines(const Drawing &d, const QVector<AddedLayer> &added)
 {

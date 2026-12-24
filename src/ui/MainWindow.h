@@ -72,6 +72,7 @@ public:
     // Returns the numbers skipped because they already exist elsewhere in the drawing.
     QStringList importPoints(const TextPoints &t, const ImportOptions &o, int *added = nullptr);
     void addAllVertices();
+    void addStakes(); // for staking out, with the spacing set in the panel
     // Numbering in a chosen order: the points get the next numbers. One undoable step.
     void numberNext(const QVector<int> &rows);
     void numberBack();
@@ -107,7 +108,7 @@ private:
     QListWidget *layers_;
     QTableView *table_;
     QLineEdit *prefix_;
-    QSpinBox *start_;
+    QSpinBox *start_, *stake_;
     QComboBox *crs_, *outCrs_, *decimals_, *scale_, *pointLayer_;
     QCheckBox *swap_, *withLines_;
     QComboBox *shape_, *color_;
@@ -129,7 +130,7 @@ private:
     QString foundFor_, searchedText_;
     QDoubleSpinBox *labelMm_;
     QLabel *cursor_, *pointInfo_, *crowdInfo_;
-    QAction *actSelect_, *actPoints_, *actNumbers_, *actUndo_, *actRedo_;
+    QAction *actSelect_, *actPoints_, *actNumbers_, *actCorners_, *actLines_, *actUndo_, *actRedo_;
     QList<QAction *> needDrawing_;
     QList<std::pair<QAction *, QString>> toolIcons_; // toolbar action and its picture
     QWidget *side_;
@@ -184,6 +185,7 @@ private:
     QString lostText_;
     QString project_; // file of the open project
     void askLines();
+    int addNew(const QVector<Vertex> &v); // returns the number of points added
     void askExport();
     void copyPoints();
     void removeSelectedPoints();
@@ -198,6 +200,7 @@ private:
     void startNumbering();
     void followNumbers(); // compares order_ with the points, which can be undone or edited
     void tellNumbers();
+    QString pointHint() const;
     void remember(const QString &path);
     void fillRecent();
     void defaultLayout();

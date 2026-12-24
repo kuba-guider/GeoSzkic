@@ -7,6 +7,14 @@ double bulgeLength(QPointF a, QPointF b, double bulge);
 // Length of a smooth curve given as short chords
 double curveLength(const QVector<QPointF> &pts);
 
+// The place on a line closest to p. Arcs are followed exactly, not by their short chords.
+struct NearPlace {
+    Vertex v;
+    double dist = 1e300;
+};
+NearPlace nearestOn(const Prim &line, QPointF p);
+NearPlace nearestOn(const Segment &s, QPointF p);
+
 // A line measured from its beginning to its end. Open pieces of one layer that meet end
 // to end are one line; it stops where three or more of them meet.
 struct WholeLine {
