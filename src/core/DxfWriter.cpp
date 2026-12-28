@@ -47,7 +47,7 @@ public:
     }
     // aci: colour of the object, 256 = that of its layer
     // weight: line width in 1/100 mm, -1 = that of the layer, -3 = default
-    void head(const char *type, const QString &layer, const QByteArray &owner, const char *sub, int aci = 256, int weight = -1)
+    void head(const char *type, const QString &layer, const QByteArray &owner, const char *sub, int aci = 256, int weight = -1, const QByteArray &lineType = {})
     {
         g(0, QByteArray(type));
         if (modern) {
@@ -57,6 +57,8 @@ public:
             g(100, QByteArray("AcDbEntity"));
         }
         g(8, text(layer));
+        if (!lineType.isEmpty())
+            g(6, lineType);
         if (aci != 256)
             i(62, aci);
         if (weight != -1)
@@ -228,7 +230,11 @@ private:
 
 class Joiner {
 public:
-    Joiner(const Drawing &target, const ExportJoin &j, const QByteArray &owner, Out &out) : t_(target), j_(j), d_(*j.drawing), owner_(owner), o_(out) {}
+    // types: names of the line types
+    Joiner(const Drawing &target, const ExportJoin &j, const QByteArray &owner, Out &out, const QHash<QVector<double>, QByteArray> &types = {})
+        : t_(target), j_(j), d_(*j.drawing), owner_(owner), o_(out), types_(types)
+    {
+    }
 
     QString layer(int i) const
     {
@@ -285,6 +291,7 @@ private:
     const Drawing &d_;
     QByteArray owner_;
     Out &o_;
+    QHash<QVector<double>, QByteArray> types_;
 
     static QPointF swap(QPointF p, bool on) { return on ? QPointF(p.y(), p.x()) : p; }
     QPointF fromWorld(QPointF w) const { return swap(j_.convert ? j_.convert(w) : w, j_.targetSwapped); }
@@ -298,7 +305,7 @@ private:
         const int same = t_.findLayer(n);
         const QRgb own = same >= 0 ? t_.layers[same].color : d_.layers[p.layer].color;
         o_.head(type, n, owner_, sub, (own & 0xffffff) == (p.color & 0xffffff) ? 256 : nearestAci(p.color),
-                t_.version < QLatin1String("AC1015") ? -1 : p.mm >= 0 ? qRound(p.mm * 100) : -3);
+                t_.version < QLatin1String("AC1015") ? -1 : p.mm >= 0 ? qRound(p.mm * 100) : -3, p.hatch || p.type != Prim::Path ? QByteArray() : p.dash.isEmpty() ? QByteArray("CONTINUOUS") : types_.value(p.dash));
     }
 
     void polyline(const Prim &p, const QVector<QPointF> &v, const QVector<double> &bulge, bool closed)
@@ -589,8 +596,8 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
     const auto is = [&](qsizetype i, int code, const char *v) { return t[i].code == code && tokenValue(raw, t[i]) == v; };
 
     // Places in the file that get modified
-    qsizetype entEnd = -1, layerEnd = -1, seed = -1;
-    QByteArray layerTable, modelSpace, section, table, recType, recHandle;
+    qsizetype entEnd = -1, layerEnd = -1, typeEnd = -1, seed = -1;
+    QByteArray layerTable, typeTable, modelSpace, section, table, recType, recHandle;
     QVector<std::pair<int, QByteArray>> layerExtras; // plot style and material: same as layer 0
     QVector<std::pair<int, QByteArray>> cur;
     bool curIsZero = false;
@@ -623,6 +630,8 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
                 table = tokenValue(raw, t[i + 1]);
             else if (recType == "ENDTAB" && section == "TABLES" && table == "LAYER")
                 layerEnd = i;
+            else if (recType == "ENDTAB" && section == "TABLES" && table == "LTYPE")
+                typeEnd = i;
             else if (recType == "ENDSEC" && section == "ENTITIES")
                 entEnd = i;
         } else if (section == "TABLES") {
@@ -631,6 +640,8 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
                 recHandle = v;
             if (recType == "TABLE" && table == "LAYER" && c == 5)
                 layerTable = v;
+            if (recType == "TABLE" && table == "LTYPE" && c == 5)
+                typeTable = v;
             if (recType == "BLOCK_RECORD" && c == 2 && v.toUpper() == "*MODEL_SPACE")
                 modelSpace = recHandle;
             if (recType == "LAYER") {
@@ -646,7 +657,43 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
 
     const qsizetype nl = raw.indexOf('\n');
     const QByteArray eol = nl > 0 && raw[nl - 1] == '\r' ? "\r\n" : "\n";
-    Out layers(d, eol, maxHandle + 1);
+    Out typeRecords(d, eol, maxHandle + 1);
+    QHash<QVector<double>, QByteArray> types;
+    int typeNo = 0;
+    if (o.join.drawing && typeEnd >= 0)
+        for (const Prim &p : o.join.drawing->prims) {
+            if (p.dash.isEmpty() || p.hatch || types.contains(p.dash))
+                continue;
+            QByteArray name;
+            do
+                name = "GEOSZKIC_" + QByteArray::number(++typeNo);
+            while (raw.contains(name));
+            types.insert(p.dash, name);
+            Out &w = typeRecords;
+            w.g(0, QByteArray("LTYPE"));
+            if (w.modern) {
+                w.handle();
+                if (!typeTable.isEmpty())
+                    w.g(330, typeTable);
+                w.g(100, QByteArray("AcDbSymbolTableRecord"));
+                w.g(100, QByteArray("AcDbLinetypeTableRecord"));
+            }
+            w.g(2, name);
+            w.i(70, 0);
+            w.g(3, QByteArray());
+            w.i(72, 65);
+            w.i(73, int(p.dash.size()));
+            double total = 0;
+            for (const double v : p.dash)
+                total += v / d.ltscale;
+            w.g(40, total);
+            for (qsizetype k = 0; k < p.dash.size(); ++k) {
+                w.g(49, (k % 2 ? -1 : 1) * p.dash[k] / d.ltscale);
+                if (w.modern)
+                    w.i(74, 0);
+            }
+        }
+    Out layers(d, eol, typeRecords.next());
 
     const auto addLayer = [&](const QString &name, QRgb color, bool visible = true) {
         layers.g(0, QByteArray("LAYER"));
@@ -765,11 +812,13 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
     }
 
     if (o.join.drawing)
-        Joiner(d, o.join, modelSpace, ents).run();
+        Joiner(d, o.join, modelSpace, ents, types).run();
 
     QVector<Edit> edits = strip.run();
     editTexts(d, t, o.edits, eol, ents, edits);
     edits.push_back({t[entEnd].pos, 0, ents.buf});
+    if (typeEnd >= 0)
+        edits.push_back({t[typeEnd].pos, 0, typeRecords.buf});
     if (layerEnd >= 0)
         edits.push_back({t[layerEnd].pos, 0, layers.buf});
     if (seed >= 0 && layers.modern)

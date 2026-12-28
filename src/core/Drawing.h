@@ -33,6 +33,7 @@ struct Prim {
     QRgb color = 0;
     double mm = -1;          // line width on paper, -1 = not given
     double wide = 0;         // width of a polyline in the drawing [m]
+    QVector<double> dash;    // dash, gap, dash... [m]; empty = continuous, a dash of 0 is a dot
     bool polyline = false;   // LWPOLYLINE / POLYLINE outside blocks, can be converted to lines
     bool closed = false;
     QVector<QPointF> pts;    // for drawing, arcs flattened into short segments
@@ -84,6 +85,7 @@ struct Drawing {
     QString version;         // e.g. AC1015
     bool utf8 = false;
     QByteArray codepage = "ANSI_1250";
+    double ltscale = 1;      // $LTSCALE, already applied to Prim::dash
     QVector<InsertRef> inserts;
     QVector<Layer> layers;
     QVector<Prim> prims;
@@ -130,6 +132,8 @@ struct SurveyPoint {
     QPointF label;      // if moved: offset of the label centre from the point [m]
     QString layer = {}; // DXF layer the point is saved on
     bool noLeader = false; // no line to a number placed further away
+    QPointF shift = {};    // the sign is drawn this much away on the sketch, e.g. out of a large symbol [m]
+    QPointF seen() const { return v.p() + shift; }
 };
 
 struct DxfError : std::runtime_error {

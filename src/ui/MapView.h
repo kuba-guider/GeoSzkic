@@ -48,6 +48,7 @@ public:
     // Sheets mode places sheets of these settings
     void setPrintSettings(PrintSettings *o) { print_ = o; }
     int chosenSheet() const { return sheet_; }
+    void startShifting(int point);
     void turnSheet();   // the chosen one, or the next one
     void removeSheet();
     void shiftSheet(int by); // the chosen one, earlier or later in the print
@@ -74,6 +75,8 @@ signals:
     void vertexClicked(const Vertex &v);
     void labelDropped(int point, QPointF offset); // offset of the label centre, in file axes
     void labelReset(int point);
+    void signShifted(int point, QPointF by); // file axes
+    void shiftingSign(int point);            // -1: no more
     void measureInfo(const QString &text);
     void selectionInfo(const QString &text, const QString &details); // empty = nothing selected
     void pointPicked(int point); // -1: clicked away from points
@@ -139,6 +142,8 @@ private:
     QVector<LineNet::Spot> spots_;
     QVector<Leg> legs_;                  // legs_[i] joins spots_[i] and spots_[i + 1]
     int grabbed_ = -1;      // label being dragged
+    int shifting_ = -1;     // point whose sign gets another place with the next click
+    void stopShifting();
     QPointF grabOffset_;    // label centre minus cursor [m]
 
     int labelAt(QPointF at) const;

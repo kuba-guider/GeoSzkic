@@ -376,6 +376,41 @@ private slots:
             QCOMPARE(layersAtPoints(d, {}, {SurveyPoint{QStringLiteral("1"), n.v, false, {}}})[0].size(), 1);
         }
     }
+    void lineTypes()
+    {
+        const auto type = [](const char *name, const QList<double> &parts) {
+            QByteArray r = QByteArray("0\nLTYPE\n2\n") + name + "\n70\n0\n3\n\n72\n65\n73\n" + QByteArray::number(parts.size()) + "\n40\n1.0\n";
+            for (const double v : parts)
+                r += "49\n" + QByteArray::number(v) + "\n";
+            return r;
+        };
+        const auto drawing = [&](const QByteArray &scale) {
+            const auto line = [](const char *layer, const QByteArray &extra) { return QByteArray("0\nLINE\n8\n") + layer + "\n" + extra + "10\n0.0\n20\n0.0\n11\n50.0\n21\n0.0\n"; };
+            return "0\nSECTION\n2\nHEADER\n9\n$LTSCALE\n40\n" + scale + "\n0\nENDSEC\n0\nSECTION\n2\nTABLES\n0\nTABLE\n2\nLTYPE\n70\n5\n"
+                   + type("KRESKI", {4, -1}) + type("OD_PRZERWY", {-3, 3}) + type("KROPKA", {4, -1.5, 0, -1.5}) + type("W_LINE", {0.5, -0.2, -0.1}) + type("ZNAKI", {5, 0, 5}) + type("SAMA_PRZERWA", {-1})
+                   + "0\nENDTAB\n0\nTABLE\n2\nLAYER\n70\n2\n0\nLAYER\n2\nA\n70\n0\n62\n1\n6\nKRESKI\n0\nLAYER\n2\nB\n70\n0\n62\n1\n6\nCONTINUOUS\n0\nENDTAB\n0\nENDSEC\n0\nSECTION\n2\nENTITIES\n"
+                   + line("A", "") + line("A", "6\nCONTINUOUS\n") + line("B", "") + line("B", "6\nod_przerwy\n") + line("B", "6\nKROPKA\n48\n0.5\n") + line("B", "6\nW_LINE\n") + line("B", "6\nZNAKI\n") + line("B", "6\nSAMA_PRZERWA\n") + "0\nENDSEC\n0\nEOF\n";
+        };
+        const Drawing d = readDxf(drawing("2.0"));
+        QCOMPARE(d.prims.size(), 8);
+        using V = QVector<double>;
+        QCOMPARE(d.prims[0].dash, (V{8, 2})); // of its layer, times $LTSCALE
+        QVERIFY(d.prims[1].dash.isEmpty() && d.prims[2].dash.isEmpty() && d.prims[6].dash.isEmpty() && d.prims[7].dash.isEmpty());
+        QCOMPARE(d.prims[3].dash, (V{6, 6}));
+        QCOMPARE(d.prims[4].dash, (V{4, 1.5, 0, 1.5}));
+        QCOMPARE(d.prims[5].dash.size(), 2);
+        QVERIFY(std::abs(d.prims[5].dash[1] - 0.6) < 1e-9);
+        // kept when the drawing is attached to one with another scale of the lines
+        ExportOptions o;
+        o.join.drawing = &d;
+        const Drawing t = readDxf(appendToDxf(readDxf(drawing("5.0")), o));
+        QCOMPARE(t.prims.size(), 16);
+        for (int i = 0; i < 8; ++i) {
+            QCOMPARE(t.prims[8 + i].dash.size(), d.prims[i].dash.size());
+            for (qsizetype k = 0; k < d.prims[i].dash.size(); ++k)
+                QVERIFY(std::abs(t.prims[8 + i].dash[k] - d.prims[i].dash[k]) < 1e-6);
+        }
+    }
     void stakes()
     {
         const auto along = [](const QVector<Vertex> &v) {

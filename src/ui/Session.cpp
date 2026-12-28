@@ -728,7 +728,7 @@ QRectF Session::visibleBox() const
     const QVector<bool> shown = visiblePoints();
     for (qsizetype i = 0; i < shown.size(); ++i)
         if (shown[i])
-            grow(state_.points[i].v.p());
+            grow(state_.points[i].seen());
     return x1 < x0 ? QRectF() : QRectF(x0, y0, x1 - x0, y1 - y0);
 }
 
@@ -742,7 +742,7 @@ QJsonObject Session::toJson() const
 {
     QJsonArray pts, added;
     for (const SurveyPoint &p : state_.points)
-        pts.push_back(QJsonArray{p.nr, p.v.x, p.v.y, p.v.z, p.moved, p.label.x(), p.label.y(), p.layer, p.noLeader});
+        pts.push_back(QJsonArray{p.nr, p.v.x, p.v.y, p.v.z, p.moved, p.label.x(), p.label.y(), p.layer, p.noLeader, p.shift.x(), p.shift.y()});
     for (const AddedLayer &l : state_.added) {
         QJsonArray s;
         for (const Segment &g : l.segs)
@@ -807,7 +807,7 @@ Session::Lost Session::restore(const QJsonObject &o, const QString &drawing)
         s.removed.insert(v.toString());
     for (const QJsonValue v : o["points"].toArray()) {
         const QJsonArray a = v.toArray();
-        s.points.push_back({a[0].toString(), {a[1].toDouble(), a[2].toDouble(), a[3].toDouble()}, a[4].toBool(), {a[5].toDouble(), a[6].toDouble()}, a[7].toString(), a[8].toBool()});
+        s.points.push_back({a[0].toString(), {a[1].toDouble(), a[2].toDouble(), a[3].toDouble()}, a[4].toBool(), {a[5].toDouble(), a[6].toDouble()}, a[7].toString(), a[8].toBool(), {a[9].toDouble(), a[10].toDouble()}});
     }
     for (const QJsonValue v : o["added"].toArray()) {
         AddedLayer l;

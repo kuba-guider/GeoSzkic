@@ -145,7 +145,7 @@ MainWindow::MainWindow()
         Session::State s = session.state();
         s.points[i].moved = true;
         s.points[i].label = off;
-        const QPointF want = session.toWorld(s.points[i].v.p()) + session.toWorld(off);
+        const QPointF want = session.toWorld(s.points[i].seen()) + session.toWorld(off);
         session.apply(std::move(s));
         const PlacedLabel &l = map_->labels()[i];
         const QPointF d = l.box.center() - want;
@@ -153,6 +153,18 @@ MainWindow::MainWindow()
             say(QStringLiteral("W pobliżu nie ma wolnego miejsca, numer może leżeć na linii."));
         else if (std::hypot(d.x(), d.y()) > 1e-6)
             say(QStringLiteral("Tam numer wchodziłby na linię, punkt lub inny numer. Ustawiono go w najbliższym wolnym miejscu."));
+    });
+    connect(map_, &MapView::signShifted, this, [this](int i, QPointF by) {
+        Session::State s = session.state();
+        s.points[i].shift = by;
+        session.apply(std::move(s));
+        say(by.isNull() ? QStringLiteral("Znak punktu wrócił na swoje miejsce.") : QStringLiteral("Znak przesunięty tylko na szkicu. Wykaz i zapisany DXF mają prawdziwe współrzędne."));
+    });
+    connect(map_, &MapView::shiftingSign, this, [this](int i) {
+        if (i >= 0)
+            statusBar()->showMessage(QStringLiteral("Kliknij nowe miejsce znaku punktu %1. Esc anuluje.").arg(session.state().points[i].nr));
+        else
+            statusBar()->clearMessage();
     });
     connect(map_, &MapView::labelReset, this, [this](int i) {
         Session::State s = session.state();
@@ -226,6 +238,9 @@ MainWindow::MainWindow()
         printSettings.numbers = QSettings().value(QStringLiteral("print/numbers"), false).toBool();
         printSettings.first = std::clamp(QSettings().value(QStringLiteral("print/first"), 1).toInt(), 1, 9999);
         printSettings.north = QSettings().value(QStringLiteral("print/north"), false).toBool();
+        const int place = QSettings().value(QStringLiteral("print/listPlace"), 0).toInt();
+        printSettings.table = place == 1;
+        printSettings.inside = place == 2;
         printSettings.listMm = std::clamp(QSettings().value(QStringLiteral("print/list"), 2.0).toDouble(), 1.0, 8.0);
         // the paper chosen last time; until then the orientation follows the drawing
         const QSettings last;
@@ -732,6 +747,8 @@ void MainWindow::openPrint()
     }
     if (printSettings.north != before.north)
         QSettings().setValue(QStringLiteral("print/north"), printSettings.north);
+    if (printSettings.inside != before.inside || printSettings.table != before.table)
+        QSettings().setValue(QStringLiteral("print/listPlace"), printSettings.inside ? 2 : printSettings.table ? 1 : 0);
     if (printSettings.listMm != before.listMm)
         QSettings().setValue(QStringLiteral("print/list"), printSettings.listMm);
     if (printSettings.landscape != before.landscape)
@@ -1261,8 +1278,8 @@ QWidget *MainWindow::buildPoints()
         if (!filling_)
             session.setTextScale(v / 100);
     });
-    weights_ = new QCheckBox(QStringLiteral("Grubości linii z DXF"));
-    weights_->setToolTip(QStringLiteral("Linie tak grube, jak zapisano w pliku. Bez tego wszystkie są jednakowo cienkie."));
+    weights_ = new QCheckBox(QStringLiteral("Grubości i rodzaje linii z DXF"));
+    weights_->setToolTip(QStringLiteral("Linie tak grube i tak przerywane, jak zapisano w pliku. Bez tego wszystkie są ciągłe i jednakowo cienkie."));
     weights_->setChecked(QSettings().value(QStringLiteral("look/weights"), true).toBool());
     session.setLineWeights(weights_->isChecked());
     form->addRow(weights_);

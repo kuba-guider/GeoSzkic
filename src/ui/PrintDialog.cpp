@@ -22,6 +22,7 @@
 #include <QVBoxLayout>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace {
 
@@ -87,8 +88,127 @@ void drawNorth(QPainter &p, double k, const Sheet &sh)
     drawCadText(p, QPointF(x, y + 3.6) * k, QStringLiteral("N"), 3.8 * k, 0, 1, 0);
 }
 
-void drawSurround(QPainter &p, double k, const Session &s, const PrintSettings &o, const Sheet &sh, int number)
+// The coordinate list on the sheet itself. Its rows go into several columns when it would be
+// higher than the map.
+struct SheetList {
+    QVector<int> rows;   // points of this sheet
+    QVector<double> w;   // width of the cells
+    double h = 2, rowH = 0, top = 0, colW = 0;
+    int cols = 0, perCol = 0;
+    QSizeF size;
+
+    SheetList(const Session &s, const PointModel &pts, const PrintSettings &one)
+    {
+        const Sheet sh = sheetFor(one);
+        const QSizeF area = sh.map.size() * (s.sketchScale() / 1000.0);
+        const QPointF c = mapCenter(s, one);
+        const QRectF seen(c.x() - area.width() / 2, c.y() - area.height() / 2, area.width(), area.height());
+        for (const int i : pts.visibleRows())
+            if (seen.contains(s.toWorld(s.state().points[i].seen())))
+                rows << i;
+        if (rows.isEmpty())
+            return;
+        h = one.listMm;
+        rowH = 2.1 * h;
+        top = 2 * rowH; // the coordinate system and the names of the columns
+        const auto fit = [&](const QStringList &cells) {
+            w.resize(cells.size());
+            for (qsizetype i = 0; i < cells.size(); ++i)
+                w[i] = std::max(w[i], cadTextWidth(cells[i], h) + 1.6 * h);
+        };
+        fit(pts.header());
+        for (const int i : std::as_const(rows))
+            fit(pts.row(i));
+        for (const double x : std::as_const(w))
+            colW += x;
+        perCol = std::max(1, int((sh.map.height() - 8 - top) / rowH));
+        cols = (int(rows.size()) + perCol - 1) / perCol;
+        perCol = std::min(perCol, (int(rows.size()) + cols - 1) / cols);
+        size = {std::max(cols * colW, cadTextWidth(system(s), h) + 1.6 * h), top + perCol * rowH};
+    }
+    static QString system(const Session &s) { return QStringLiteral("Układ: ") + crsName(s.outCrs()); }
+};
+
+QRectF placeList(const Session &s, const PrintSettings &one, const SheetList &l)
 {
+    if (l.rows.isEmpty())
+        return {};
+    const Sheet sh = sheetFor(one);
+    const double gap = 3, freeX = sh.map.width() - l.size.width(), freeY = sh.map.height() - l.size.height();
+    const auto held = [&](QPointF q) { return QRectF(QPointF(std::clamp(q.x(), 0.0, std::max(0.0, freeX)), std::clamp(q.y(), 0.0, std::max(0.0, freeY))), l.size); };
+    if (one.list)
+        return held(*one.list);
+    // the corner with the least of the drawing under it
+    const double k = s.sketchScale() / 1000.0;
+    const QPointF c = mapCenter(s, one), corner(c.x() - sh.map.width() * k / 2, c.y() + sh.map.height() * k / 2);
+    QRectF best;
+    double least = 1e300;
+    for (const QPointF &q : {QPointF(freeX - gap, freeY - gap), QPointF(gap, freeY - gap), QPointF(gap, gap), QPointF(freeX - gap, one.north ? 28 : gap)}) {
+        const QRectF r = held(q), ground(corner.x() + r.left() * k, corner.y() - r.bottom() * k, r.width() * k, r.height() * k);
+        double under = 0;
+        const Drawing &d = s.drawing();
+        for (const Prim &p : d.prims) {
+            const QRectF b(s.toWorld(p.box.topLeft()), s.toWorld(p.box.bottomRight()));
+            if (!d.isShown(p) || b.normalized().right() < ground.left() || b.normalized().left() > ground.right() || b.normalized().bottom() < ground.top() || b.normalized().top() > ground.bottom())
+                continue;
+            for (qsizetype i = 0; i < p.pts.size(); ++i) {
+                const QPointF a = s.toWorld(p.pts[i]), e = s.toWorld(p.pts[std::max<qsizetype>(i - 1, 0)]);
+                for (int t = 0; t < 8; ++t) // long lines have no vertex there
+                    under += ground.contains(a + (e - a) * (t / 8.0));
+            }
+        }
+        for (const SurveyPoint &p : s.state().points)
+            under += 5 * ground.contains(s.toWorld(p.seen()));
+        if (under < least)
+            least = under, best = r;
+    }
+    return best;
+}
+
+void drawSheetList(QPainter &p, double k, const Session &s, const PointModel &pts, const PrintSettings &one, const Sheet &sh)
+{
+    if (!one.inside)
+        return;
+    const SheetList l(s, pts, one);
+    const QRectF at = placeList(s, one, l).translated(sh.map.topLeft());
+    if (at.isEmpty())
+        return;
+    p.save();
+    p.setClipRect(scaled(sh.map.adjusted(-0.2, -0.2, 0.2, 0.2), k));
+    const QPen thin(Qt::black, 0.12 * k), thick(Qt::black, 0.25 * k);
+    p.setPen(thick);
+    p.setBrush(Qt::white);
+    p.drawRect(scaled(at, k));
+    const auto text = [&](double x, double y, const QString &t, int al) {
+        p.setPen(Qt::black);
+        drawCadText(p, QPointF(x, y + l.rowH / 2 + l.h / 2) * k, t, l.h * k, 0, al, 0);
+    };
+    text(at.left() + 0.8 * l.h, at.top(), SheetList::system(s), 0);
+    const auto cells = [&](double x, double y, const QStringList &t) {
+        for (qsizetype i = 0; i < t.size(); x += l.w[i++]) {
+            p.setPen(thin);
+            p.setBrush(Qt::NoBrush);
+            p.drawRect(scaled({x, y, l.w[i], l.rowH}, k));
+            text(i ? x + l.w[i] - 0.8 * l.h : x + 0.8 * l.h, y, t[i], i ? 2 : 0);
+        }
+    };
+    for (int c = 0; c < l.cols; ++c) {
+        const double x = at.left() + c * l.colW;
+        cells(x, at.top() + l.rowH, pts.header());
+        for (int r = 0; r < l.perCol && c * l.perCol + r < l.rows.size(); ++r)
+            cells(x, at.top() + l.top + r * l.rowH, pts.row(l.rows[c * l.perCol + r]));
+        if (c) {
+            p.setPen(thick);
+            p.drawLine(QPointF(x, at.top() + l.rowH) * k, QPointF(x, at.bottom()) * k);
+        }
+    }
+    p.restore();
+}
+
+// o: settings of this sheet, see PrintSettings::at
+void drawSurround(QPainter &p, double k, const Session &s, const PointModel &pts, const PrintSettings &o, const Sheet &sh, int number)
+{
+    drawSheetList(p, k, s, pts, o, sh);
     const auto text = [&](double x, double y, const QString &t, double h, int al = 0) { drawCadText(p, {x * k, y * k}, t, h * k, 0, al, 0); };
     p.setRenderHint(QPainter::Antialiasing);
     p.setBrush(Qt::NoBrush);
@@ -199,6 +319,8 @@ int crowdedCount(const QVector<PlacedLabel> &l)
 
 } // namespace
 
+QRectF listOnSheet(const Session &s, const PointModel &pts, const PrintSettings &one) { return one.inside ? placeList(s, one, SheetList(s, pts, one)) : QRectF(); }
+
 QSizeF labelSafeArea(const Sheet &s) { return {s.map.width() - 16, s.map.height() - 16}; }
 
 void applyPage(QPrinter &p, const PrintSettings &o)
@@ -236,7 +358,7 @@ PrintResult printSession(QPrinter &pr, const Session &s, const PointModel &pts, 
         p.translate(sh.map.topLeft() * k);
         drawMap(p, k, s, one, sh, labels, 0);
         p.restore();
-        drawSurround(p, k, s, one, sh, i);
+        drawSurround(p, k, s, pts, one, sh, i);
     }
     res.pages = pageCount(pts, o);
     for (int i = o.maps(); i < res.pages; ++i) {
@@ -322,7 +444,7 @@ void SheetPreview::paintEvent(QPaintEvent *)
     p.setClipRect(scaled(sh.map, k));
     p.drawPixmap(sh.map.topLeft() * k + shift_, map_);
     p.restore();
-    drawSurround(p, k, s_, o_, sh, page_);
+    drawSurround(p, k, s_, pts_, o_.at(page_), sh, page_);
 }
 
 void SheetPreview::resizeEvent(QResizeEvent *) { dirty_ = true; }
@@ -333,6 +455,11 @@ void SheetPreview::mousePressEvent(QMouseEvent *e)
         return;
     drag_ = true;
     last_ = e->position();
+    const Sheet sh = sheetFor(o_.at(page_));
+    const QRectF list = listOnSheet(s_, pts_, o_.at(page_));
+    listDrag_ = list.translated(sh.map.topLeft()).contains((last_ - origin()) / pixelsPerMm());
+    if (listDrag_)
+        (o_.sheets.isEmpty() ? o_.list : o_.sheets[page_].list) = list.topLeft();
     setCursor(Qt::ClosedHandCursor);
 }
 
@@ -342,6 +469,11 @@ void SheetPreview::mouseMoveEvent(QMouseEvent *e)
         return;
     const QPointF d = e->position() - last_;
     last_ = e->position();
+    if (listDrag_) {
+        std::optional<QPointF> &at = o_.sheets.isEmpty() ? o_.list : o_.sheets[page_].list;
+        *at += d / pixelsPerMm();
+        return QWidget::update();
+    }
     const double metres = s_.sketchScale() / 1000.0 / pixelsPerMm(); // per pixel
     const QPointF by = QPointF(-d.x(), d.y()) * metres;
     if (o_.sheets.isEmpty())
@@ -358,6 +490,8 @@ void SheetPreview::mouseReleaseEvent(QMouseEvent *e)
     if (!drag_ || e->button() != Qt::LeftButton)
         return;
     drag_ = false;
+    if (std::exchange(listDrag_, false)) // where it is shown: inside the map
+        (o_.sheets.isEmpty() ? o_.list : o_.sheets[page_].list) = listOnSheet(s_, pts_, o_.at(page_)).topLeft();
     refresh();
     emit moved();
 }
@@ -423,10 +557,12 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     space_ = new QDoubleSpinBox;
     fillFoot(foot_, space_);
     showFoot(foot_, space_, o);
-    table_ = new QCheckBox(QStringLiteral("Wykaz współrzędnych na osobnej stronie"));
+    list_ = new QComboBox;
+    list_->addItems({QStringLiteral("Bez wykazu"), QStringLiteral("Na osobnej stronie"), QStringLiteral("Na arkuszu")});
+    list_->setToolTip(QStringLiteral("Na arkuszu: tabela z punktami, które na nim leżą. W podglądzie można ją przeciągnąć."));
     labels_->setChecked(o.labels);
     frame_->setChecked(o.frame);
-    table_->setChecked(o.table);
+    list_->setCurrentIndex(o.inside ? 2 : o.table ? 1 : 0);
     north_ = new QCheckBox(QStringLiteral("Strzałka północy"));
     north_->setToolTip(QStringLiteral("W prawym górnym rogu rysunku"));
     north_->setChecked(o.north);
@@ -437,7 +573,7 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     listMm_->setSuffix(QStringLiteral(" mm"));
     listMm_->setValue(o.listMm);
     listMm_->setToolTip(QStringLiteral("Wysokość tekstu w wykazie współrzędnych"));
-    listMm_->setEnabled(o.table);
+    listMm_->setEnabled(o.table || o.inside);
     numbers_ = new QCheckBox(QStringLiteral("Numeruj strony od"));
     numbers_->setToolTip(QStringLiteral("Numer na środku nad ramką"));
     numbers_->setChecked(o.numbers);
@@ -446,7 +582,7 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     first_->setValue(o.first);
     first_->setToolTip(QStringLiteral("Numer pierwszej strony, np. 3, gdy szkice są dalszą częścią operatu"));
     first_->setEnabled(o.numbers);
-    table_->setEnabled(pts.rowCount() > 0);
+    list_->setEnabled(pts.rowCount() > 0);
     info_ = new QLabel;
     info_->setWordWrap(true);
     info_->setStyleSheet(QStringLiteral("color: #c4182e"));
@@ -469,7 +605,7 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     bottom->addWidget(foot_, 1);
     bottom->addWidget(space_);
     form->addRow(bottom);
-    form->addRow(table_);
+    form->addRow(QStringLiteral("Wykaz"), list_);
     form->addRow(QStringLiteral("Tekst wykazu"), listMm_);
     auto *pages = new QHBoxLayout;
     pages->addWidget(numbers_);
@@ -507,7 +643,7 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
         b->setAutoDefault(false);
 
     preview_ = new SheetPreview(s, pts, o);
-    preview_->setToolTip(QStringLiteral("Rysunek w podglądzie można przesuwać."));
+    preview_->setToolTip(QStringLiteral("Rysunek i wykaz w podglądzie można przesuwać."));
     prev_ = new QPushButton(QStringLiteral("‹ Poprzednia"));
     next_ = new QPushButton(QStringLiteral("Następna ›"));
     prev_->setAutoDefault(false);
@@ -531,9 +667,9 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
         update();
     };
     connect(title_, &QLineEdit::textChanged, this, changed);
-    for (QComboBox *w : {paper_, orient_})
+    for (QComboBox *w : {paper_, orient_, list_})
         connect(w, &QComboBox::currentIndexChanged, this, changed);
-    for (QCheckBox *w : {labels_, frame_, table_, numbers_, north_})
+    for (QCheckBox *w : {labels_, frame_, numbers_, north_})
         connect(w, &QCheckBox::toggled, this, changed);
     connect(first_, &QSpinBox::valueChanged, this, changed);
     connect(listMm_, &QDoubleSpinBox::valueChanged, this, changed);
@@ -589,11 +725,12 @@ void PrintDialog::readControls()
     showFoot(foot_, space_, o_);
     if (o_.paper != before.paper || o_.footer != before.footer || o_.space != before.space)
         keepTogether(before, s_.sketchScale(), o_, s_.sketchScale());
-    o_.table = table_->isChecked();
+    o_.table = list_->currentIndex() == 1;
+    o_.inside = list_->currentIndex() == 2;
     o_.numbers = numbers_->isChecked();
     o_.north = north_->isChecked();
     o_.listMm = listMm_->value();
-    listMm_->setEnabled(o_.table);
+    listMm_->setEnabled(o_.table || o_.inside);
     o_.first = first_->value();
     first_->setEnabled(o_.numbers);
 }
@@ -647,6 +784,12 @@ void PrintDialog::update()
     fit_->setEnabled(!placed);
     middle_->setEnabled(!placed);
     QStringList warn;
+    if (map && o_.inside) {
+        const QRectF l = listOnSheet(s_, pts_, o_.at(page));
+        const QSizeF m = sheetFor(o_.at(page)).map.size();
+        if (l.width() > m.width() || l.height() > m.height())
+            warn << QStringLiteral("Wykaz nie mieści się na arkuszu. Zmniejsz tekst wykazu albo daj go na osobną stronę.");
+    }
     if (!placed && !drawingFits(s_, o_))
         warn << QStringLiteral("Część rysunku wychodzi poza arkusz.");
     if (const int n = o_.labels ? crowdedCount(preview_->labels()) : 0)

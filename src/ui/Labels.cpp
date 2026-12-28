@@ -87,7 +87,7 @@ private:
 class Layout {
 public:
     Layout(const Session &s, int scale, double mm, bool file) : s_(s), scale_(scale), file_(file), z_(labelSize(s, scale, mm)), margin_(std::max(0.18 * z_.height, std::clamp(0.25 * mm, 0.12, 0.3) * scale / 1000)),
-          grid_(std::max({z_.height * 4, 0.002 * scale, 1e-3}), s.state().points.isEmpty() ? QPointF() : at(s.state().points[0].v.p())) {}
+          grid_(std::max({z_.height * 4, 0.002 * scale, 1e-3}), s.state().points.isEmpty() ? QPointF() : at(s.state().points[0].seen())) {}
 
     QVector<PlacedLabel> run()
     {
@@ -99,7 +99,7 @@ public:
         near_ = pts.size() < 20'000; // with few points, distant lines are skipped
         if (near_)
             for (const SurveyPoint &p : pts) {
-                const QPointF c = at(p.v.p()) + (p.moved ? at(p.label) : QPointF());
+                const QPointF c = at(p.seen()) + (p.moved ? at(p.label) : QPointF());
                 const double r = z_.height * 14;
                 grid_.cellsOf(QRectF(c.x() - r, c.y() - r, 2 * r, 2 * r), [&](Grid::Key k) {
                     active_.insert(k);
@@ -135,6 +135,8 @@ private:
     std::unordered_map<Grid::Key, std::vector<Seg>> leaders_;
 
     QPointF at(QPointF p) const { return file_ ? p : s_.toWorld(p); }
+    // The DXF gets the true place of a point
+    QPointF sign(const SurveyPoint &p) const { return at(file_ ? p.v.p() : p.seen()); }
 
     void add(QPointF a, QPointF b, double r, bool line = false)
     {
@@ -207,7 +209,7 @@ private:
                         add(at(q[i - 1]), at(q[i]), 0, true);
                 }
         for (qsizetype i = 0; i < shown_.size(); ++i)
-            if (const QPointF p = at(s_.state().points[i].v.p()); shown_[i])
+            if (const QPointF p = sign(s_.state().points[i]); shown_[i])
                 add(p, p, z_.marker);
         std::sort(index_.begin(), index_.end());
     }
@@ -285,11 +287,11 @@ private:
         PlacedLabel l;
         l.descent = std::any_of(sp.nr.begin(), sp.nr.end(), [](QChar c) { return low.contains(c); }) ? h * 0.3 : 0;
         l.box = QRectF(0, 0, cadTextWidth(sp.nr, h), h + l.descent);
-        const QPointF p = at(sp.v.p());
+        const QPointF p = sign(sp), away = file_ ? sp.shift : QPointF(); // a saved number stays where it is seen
         const QSizeF half = l.box.size() / 2;
         bool found = false;
         if (sp.moved) {
-            const QPointF want = p + at(sp.label);
+            const QPointF want = p + at(sp.label) + away;
             found = tryAt(want, p, l);
             for (int k = 1; !found && k <= 160 && work_ < kMaxWork; ++k) {
                 const double r = h * 0.15 * k * (1 + k / 60.0);
@@ -313,7 +315,7 @@ private:
         }
         if (!found) { // the closest place, even on a line: the user moves it by hand if need be
             l.forced = true;
-            const QPointF start = sp.moved ? p + at(sp.label) : p;
+            const QPointF start = sp.moved ? p + at(sp.label) + away : p;
             for (int k = sp.moved ? 0 : 1; !found && k <= 14 && work_ < kMaxWork + kMoreWork; ++k)
                 for (int i = 0; !found && i < 16; ++i) {
                     const double a = M_PI / 4 + (i % 2 ? -1 : 1) * double((i + 1) / 2) * M_PI / 8, cs = std::cos(a), sn = std::sin(a);
@@ -323,7 +325,7 @@ private:
         }
         if (!found) {
             l.leader = false;
-            l.box.moveCenter(p + (sp.moved ? at(sp.label) : QPointF(half.width() + z_.marker * 2, half.height() + z_.marker * 2)));
+            l.box.moveCenter(p + (sp.moved ? at(sp.label) + away : QPointF(half.width() + z_.marker * 2, half.height() + z_.marker * 2)));
         }
         l.leader = l.leader && !sp.noLeader;
         grid_.cellsOf(l.box, [&](Grid::Key k) {

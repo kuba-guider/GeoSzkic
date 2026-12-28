@@ -5,6 +5,7 @@
 #include <QSet>
 #include <algorithm>
 #include <cmath>
+#include <numeric>
 
 // Light colours (e.g. yellow) are darkened because the background is white
 QColor readable(QRgb c)
@@ -153,6 +154,16 @@ void renderDrawing(QPainter &p, const Session &s, const ViewBox &v, const Render
             if (wide)
                 width = q.wide * v.scale;
             p.setPen(QPen(col, sel ? std::max(width, st.line * 3) : width, Qt::SolidLine, wide ? Qt::FlatCap : Qt::RoundCap, Qt::RoundJoin));
+            // dashes too short to be seen are drawn as a continuous line
+            if (given && !q.dash.isEmpty() && !q.hatch && std::accumulate(q.dash.cbegin(), q.dash.cend(), 0.0) * v.scale > std::max(4 * st.thin, 1.5 * width)) {
+                QPen pen = p.pen();
+                QList<qreal> dash;
+                for (qsizetype n = 0; n < q.dash.size(); ++n)
+                    dash << std::max(q.dash[n] * v.scale / pen.widthF(), n % 2 ? 0.5 : 1.0); // a dot is as long as wide
+                pen.setCapStyle(Qt::FlatCap);
+                pen.setDashPattern(dash);
+                p.setPen(pen);
+            }
             p.setBrush(Qt::NoBrush);
             if (q.type == Prim::Text) {
                 const double h = q.height * v.scale;
@@ -234,7 +245,7 @@ void renderDrawing(QPainter &p, const Session &s, const ViewBox &v, const Render
     int shown = 0;
     const QVector<bool> visible = s.visiblePoints();
     for (qsizetype i = 0; i < visible.size(); ++i) {
-        const QPointF w = s.toWorld(s.state().points[i].v.p());
+        const QPointF w = s.toWorld(s.state().points[i].seen());
         shown += visible[i] && w.x() >= x0 && w.x() <= x1 && w.y() >= y0 && w.y() <= y1;
     }
     const bool labels = st.labels && shown <= st.maxLabels && st.labelHeight * v.scale > st.minLabel;
@@ -242,7 +253,7 @@ void renderDrawing(QPainter &p, const Session &s, const ViewBox &v, const Render
         if (!visible[i])
             continue;
         const SurveyPoint &q = s.state().points[i];
-        const QPointF w = s.toWorld(q.v.p());
+        const QPointF w = s.toWorld(q.seen());
         if (labels && i != st.hideLabel && i < st.labels->size() && (*st.labels)[i].ok && (*st.labels)[i].shown) {
             const PlacedLabel &l = (*st.labels)[i];
             p.setPen(QPen(ink, std::min(st.line * 0.8, st.labelHeight * v.scale * 0.15))); // thin next to small numbers

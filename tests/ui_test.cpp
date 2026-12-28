@@ -2066,6 +2066,114 @@ private slots:
         QVERIFY(dark(P::Cross, {25, 25}) && !dark(P::Cross, {30, 0})); // x, not +
     }
 
+    void shiftedSign()
+    {
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        w.addAllVertices();
+        w.session.setSketch(500, 2);
+        MapView *m = map(w);
+        m->fit();
+        const auto pt = [&]() -> const SurveyPoint & { return w.session.state().points[3]; };
+        const Vertex place = pt().v;
+        const QStringList row = w.points.row(3);
+        const QPoint at = m->box().toScreen(w.session.toWorld(place.p())).toPoint(), to = at + QPoint(25, 18);
+        m->startShifting(3);
+        QVERIFY(w.statusBar()->currentMessage().contains(QStringLiteral("nowe miejsce")));
+        QTest::keyClick(m, Qt::Key_Escape); // nothing happens
+        QTest::mouseClick(m, Qt::LeftButton, {}, to);
+        QVERIFY(pt().shift.isNull());
+        m->startShifting(3);
+        QTest::mouseClick(m, Qt::LeftButton, {}, to);
+        QVERIFY(!pt().shift.isNull());
+        QVERIFY(QLineF(m->box().toScreen(w.session.toWorld(pt().seen())), to).length() < 1.5);
+        shot(w, "shifted_sign.png");
+        // the true place everywhere else
+        QCOMPARE(pt().v.p(), place.p());
+        QCOMPARE(w.points.row(3), row);
+        QVERIFY(QLineF(layoutLabels(w.session, 500, 2)[3].box.center(), w.session.toWorld(pt().seen())).length() < QLineF(layoutLabels(w.session, 500, 2)[3].box.center(), w.session.toWorld(place.p())).length());
+        const QString dxf = dir_.filePath("przesuniety.dxf"), project = dir_.filePath("przesuniety.geoszkic");
+        QCOMPARE(w.saveDxf(dxf), QString());
+        QCOMPARE(w.saveProject(project), QString());
+        MainWindow n;
+        QCOMPARE(n.openFile(dxf), QString());
+        QVERIFY(QLineF(n.session.state().points[3].v.p(), place.p()).length() < 1e-6);
+        QCOMPARE(n.openProject(project), QString());
+        QVERIFY(QLineF(n.session.state().points[3].seen(), pt().seen()).length() < 1e-9);
+        // hidden with the line it really lies on
+        QCOMPARE(w.session.visiblePoints().count(true), w.session.state().points.size());
+        w.session.undo();
+        QVERIFY(pt().shift.isNull());
+    }
+
+    void listOnTheSheet()
+    {
+        MainWindow w;
+        w.show();
+        QCOMPARE(w.openFile(data("barwice_pl2000_strefa5.dxf")), QString());
+        w.addAllVertices();
+        PrintSettings &o = w.printSettings;
+        o.landscape = true;
+        o.inside = true;
+        o.north = true;
+        const Sheet sh = sheetFor(o);
+        const QRectF whole(QPointF(), sh.map.size());
+        const QRectF at = listOnSheet(w.session, w.points, o);
+        QVERIFY(at.width() > 20 && at.height() > 20 && whole.contains(at));
+        const auto print = [&](const char *name) {
+            QPrinter pr(QPrinter::HighResolution);
+            pr.setOutputFormat(QPrinter::PdfFormat);
+            pr.setOutputFileName(qEnvironmentVariable("SHOTS", dir_.path()) + u'/' + QLatin1String(name));
+            return printSession(pr, w.session, w.points, o).pages;
+        };
+        QCOMPARE(print("list_inside.pdf"), 1); // no page of its own
+        // larger text, more columns: still on the sheet
+        o.listMm = 3;
+        const QRectF big = listOnSheet(w.session, w.points, o);
+        QVERIFY(big.width() * big.height() > at.width() * at.height() && whole.contains(big));
+        o.listMm = 2;
+        {
+            PrintDialog d(w.session, w.points, o, {}, &w);
+            d.show();
+            auto *pv = d.findChild<SheetPreview *>();
+            QCoreApplication::processEvents();
+            shot(d, "list_dialog.png");
+            const double k = pv->pixelsPerMm();
+            const QSizeF z = sh.paper.size() * k;
+            const QPointF from((pv->width() - z.width()) / 2, (pv->height() - z.height()) / 2);
+            const auto px = [&](QPointF mm) { return (from + (sh.map.topLeft() + mm) * k).toPoint(); };
+            const auto drag = [&](QPoint a, QPoint b) {
+                QTest::mousePress(pv, Qt::LeftButton, {}, a);
+                QTest::mouseMove(pv, (a + b) / 2);
+                QTest::mouseMove(pv, b);
+                QTest::mouseRelease(pv, Qt::LeftButton, {}, b);
+            };
+            const QPointF want(60, 40);
+            const auto centre = o.center;
+            drag(px(at.topLeft() + QPointF(5, 5)), px(want + QPointF(5, 5)));
+            QVERIFY(o.list);
+            QVERIFY(QLineF(*o.list, want).length() < 1.5);
+            QCOMPARE(o.center.has_value(), centre.has_value()); // the drawing did not move
+            drag(px(want + QPointF(5, 5)), px({-300, -300})); // stops at the edge
+            QCOMPARE(*o.list, QPointF(0, 0));
+            drag(px({sh.map.width() - 20, sh.map.height() / 2}), px({sh.map.width() - 40, sh.map.height() / 2})); // beside the list: the drawing
+            QVERIFY(o.center);
+        }
+        const PrintSettings back = printSettingsFrom(toJson(o));
+        QVERIFY(back.inside && back.list == o.list);
+        // every sheet has the points that lie on it, at a place of its own
+        const QPointF c = w.session.visibleBox().center();
+        w.session.setSketch(250, 2);
+        o.sheets = {{c - QPointF(60, 0), false}, {c + QPointF(60, 0), false, QPointF(10, 12)}, {c + QPointF(900, 0), false}};
+        QVERIFY(!listOnSheet(w.session, w.points, o.at(0)).isEmpty());
+        QCOMPARE(listOnSheet(w.session, w.points, o.at(1)).topLeft(), QPointF(10, 12));
+        QVERIFY(listOnSheet(w.session, w.points, o.at(2)).isEmpty()); // no points there
+        const PrintSettings many = printSettingsFrom(toJson(o));
+        QVERIFY(!many.sheets[0].list && many.sheets[1].list == QPointF(10, 12));
+        QCOMPARE(print("list_sheets.pdf"), 3);
+    }
+
     void savedPointsComeBack_data()
     {
         QTest::addColumn<QString>("name");
@@ -2159,7 +2267,10 @@ private slots:
         }
         // also when the DXF was saved again later, and some of the points are in the project too
         work["content"] = QStringLiteral("0");
-        work["points"] = QJsonArray{QJsonArray{QStringLiteral("moj"), before[3].v.x, before[3].v.y, before[3].v.z, false, 0, 0, before[3].layer, false}};
+        const QJsonArray mine{QStringLiteral("moj"), before[3].v.x, before[3].v.y, before[3].v.z, false, 0, 0, before[3].layer, false};
+        QJsonArray list; // a list in braces with one list in it is that list itself for some compilers
+        list.push_back(mine);
+        work["points"] = list;
         o["work"] = work;
         QVERIFY(f.open(QIODevice::WriteOnly));
         f.write(QJsonDocument(o).toJson());
@@ -2762,11 +2873,11 @@ private slots:
         QVERIFY(same(v.session, w.session));
         // a project from before the program was renamed
         {
-            QFile o(away.filePath("praca.geoszkic")), n(away.filePath("dawna.geotools"));
-            QVERIFY(o.open(QIODevice::ReadOnly) && n.open(QIODevice::WriteOnly));
-            n.write(o.readAll().replace("\"GeoSzkic\"", "\"geoTools\""));
-            n.close();
-            QCOMPARE(v.openProject(n.fileName()), QString());
+            QFile o(away.filePath("praca.geoszkic")), past(away.filePath("dawna.geotools"));
+            QVERIFY(o.open(QIODevice::ReadOnly) && past.open(QIODevice::WriteOnly));
+            past.write(o.readAll().replace("\"GeoSzkic\"", "\"geoTools\""));
+            past.close();
+            QCOMPARE(v.openProject(past.fileName()), QString());
             QVERIFY(same(v.session, w.session));
         }
         // the drawing is missing, or the file is not a project: nothing changes

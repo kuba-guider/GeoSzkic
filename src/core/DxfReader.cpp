@@ -78,6 +78,7 @@ struct Ctx {
     int depth = 0;
     int via = -1;        // innermost insert, see Drawing::inserts
     double mm = -1;      // line width of the insert
+    QVector<double> dash = {}; // and its line type
 };
 
 class Reader {
@@ -125,6 +126,8 @@ private:
     Drawing d_;
     QHash<QString, Block> blocks_;
     QHash<QString, int> layerIdx_;
+    QHash<QString, QVector<double>> lineTypes_; // by name in upper case
+    QHash<int, QString> layerTypes_;
     QHash<QPair<int, int>, int> insertIdx_;
     QHash<QString, DimStyle> dimStyles_;
     QHash<QByteArray, QString> blockNames_; // by handle
@@ -145,6 +148,8 @@ private:
                 d_.utf8 = d_.version >= QLatin1String("AC1021");
             } else if (n == "$DWGCODEPAGE") {
                 d_.codepage = val(i + 1).toUpper();
+            } else if (n == "$LTSCALE" && number(i + 1) > 0) {
+                d_.ltscale = number(i + 1);
             }
         }
     }
@@ -173,6 +178,16 @@ private:
                 i = x.e - 1;
                 continue;
             }
+            if (is(i, 0, "LTYPE")) {
+                const Ent x = entAt(i, e);
+                QVector<double> parts;
+                for (qsizetype k = x.b + 1; k < x.e; ++k)
+                    if (t_[k].code == 49)
+                        parts.push_back(number(k));
+                lineTypes_.insert(decode(str(x, 2)).toUpper(), dashes(parts));
+                i = x.e - 1;
+                continue;
+            }
             if (is(i, 0, "BLOCK_RECORD")) {
                 const Ent x = entAt(i, e);
                 blockNames_.insert(str(x, 5).toUpper(), decode(str(x, 2)).toUpper());
@@ -188,10 +203,32 @@ private:
             Layer &l = d_.layers[id];
             l.color = tc >= 0 ? (0xff000000u | unsigned(tc)) : aciColor(std::abs(c));
             l.visible = c >= 0 && !(integer(x, 70, 0) & 1);
+            layerTypes_.insert(id, decode(str(x, 6)).toUpper());
             if (const int w = integer(x, 370, -3); w >= 0)
                 l.mm = w / 100.0;
             i = x.e - 1;
         }
+    }
+
+    // Dashes are positive and gaps negative; neighbours of one kind are joined and a dash goes first.
+    // Letters and symbols between the dashes are left out.
+    static QVector<double> dashes(QVector<double> parts)
+    {
+        const auto gap = [](double v) { return v < 0; };
+        if (std::none_of(parts.cbegin(), parts.cend(), gap) || std::all_of(parts.cbegin(), parts.cend(), gap))
+            return {};
+        while (gap(parts.first()) || !gap(parts.last())) // turn it round to begin right after a gap
+            parts.push_back(parts.takeFirst());
+        QVector<double> r;
+        bool last = true;
+        for (const double v : std::as_const(parts)) {
+            if (!r.isEmpty() && gap(v) == last)
+                r.last() += std::abs(v);
+            else
+                r.push_back(std::abs(v));
+            last = gap(v);
+        }
+        return r;
     }
 
     void blocks(qsizetype b, qsizetype e)
@@ -270,6 +307,17 @@ private:
         else
             p.color = aciColor(ci);
         const int w = integer(x, 370, -1); // -1 by layer, -2 by block, -3 default
+        QString type = decode(str(x, 6)).toUpper();
+        if (type.isEmpty() || type == QLatin1String("BYLAYER"))
+            type = layerTypes_.value(p.layer);
+        if (type == QLatin1String("BYBLOCK")) {
+            p.dash = c.dash;
+        } else if (const auto it = lineTypes_.constFind(type); it != lineTypes_.cend()) {
+            p.dash = *it;
+            if (const double k = d_.ltscale * std::max(0.0, num(x, 48, 1)); k > 0 && k != 1)
+                for (double &v : p.dash)
+                    v *= k;
+        }
         p.mm = w >= 0 ? w / 100.0 : w == -3 ? -1 : w == -2 && c.depth > 0 ? c.mm : d_.layers[p.layer].mm;
         return p;
     }
@@ -624,6 +672,7 @@ private:
         in.layer = own.layer;
         in.color = own.color;
         in.mm = own.mm;
+        in.dash = own.dash;
         in.depth = c.depth + 1;
         in.via = insertId(c.via, own.layer);
         if (dimension) { // dimension geometry is already in place

@@ -27,7 +27,11 @@ void applyPage(QPrinter &pr, const PrintSettings &o);
 // Prints every sheet at the session's sketch scale, then the coordinate list if enabled.
 PrintResult printSession(QPrinter &pr, const Session &s, const PointModel &pts, const PrintSettings &o);
 
-// Shows one sheet. The drawing on the map sheet can be dragged.
+// Where the coordinate list lies on a sheet of these settings (see PrintSettings::at), from the
+// corner of the map [mm]. Empty when it is not there or has no points.
+QRectF listOnSheet(const Session &s, const PointModel &pts, const PrintSettings &one);
+
+// Shows one sheet. The drawing on the map sheet can be dragged, and so can the list on it.
 class SheetPreview : public QWidget {
     Q_OBJECT
 public:
@@ -56,6 +60,7 @@ private:
     QPixmap map_;           // map content only, without frame and footer
     bool dirty_ = true, drag_ = false;
     qint64 renderMs_ = 0;
+    bool listDrag_ = false; // the list on the sheet is being moved
     QPointF last_, shift_;  // shift_: pixels moved since map_ was rendered
     QVector<PlacedLabel> labels_;
     int labelsVersion_ = -1;
@@ -82,9 +87,9 @@ private:
     PrintSettings &o_;
     SheetPreview *preview_;
     QLineEdit *title_;
-    QComboBox *paper_, *orient_, *scale_, *range_;
+    QComboBox *paper_, *orient_, *scale_, *range_, *list_;
     QPushButton *fit_, *middle_;
-    QCheckBox *labels_, *frame_, *table_, *numbers_, *north_;
+    QCheckBox *labels_, *frame_, *numbers_, *north_;
     QSpinBox *first_;
     QComboBox *foot_;
     QDoubleSpinBox *space_, *listMm_;

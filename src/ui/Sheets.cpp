@@ -9,6 +9,7 @@ PrintSettings PrintSettings::at(int i) const
     if (i >= 0 && i < sheets.size()) {
         o.center = sheets[i].center;
         o.landscape = sheets[i].landscape;
+        o.list = sheets[i].list;
     }
     return o;
 }
@@ -82,9 +83,17 @@ void keepTogether(const PrintSettings &before, int scaleBefore, PrintSettings &n
 QJsonObject toJson(const PrintSettings &o)
 {
     QJsonArray sheets;
-    for (const PrintSettings::Spot &s : o.sheets)
-        sheets.push_back(QJsonArray{s.center.x(), s.center.y(), s.landscape});
-    QJsonObject r{{"title", o.title}, {"paper", int(o.paper)}, {"landscape", o.landscape}, {"labels", o.labels}, {"frame", o.frame}, {"footer", o.footer}, {"space", o.space}, {"table", o.table}, {"numbers", o.numbers}, {"first", o.first}, {"north", o.north}, {"listMm", o.listMm}, {"sheets", sheets}};
+    for (const PrintSettings::Spot &s : o.sheets) {
+        QJsonArray a{s.center.x(), s.center.y(), s.landscape};
+        if (s.list) {
+            a.push_back(s.list->x());
+            a.push_back(s.list->y());
+        }
+        sheets.push_back(a);
+    }
+    QJsonObject r{{"title", o.title}, {"paper", int(o.paper)}, {"landscape", o.landscape}, {"labels", o.labels}, {"frame", o.frame}, {"footer", o.footer}, {"space", o.space}, {"table", o.table}, {"inside", o.inside}, {"numbers", o.numbers}, {"first", o.first}, {"north", o.north}, {"listMm", o.listMm}, {"sheets", sheets}};
+    if (o.list)
+        r["list"] = QJsonArray{o.list->x(), o.list->y()};
     if (o.center)
         r["center"] = QJsonArray{o.center->x(), o.center->y()};
     return r;
@@ -104,13 +113,18 @@ PrintSettings printSettingsFrom(const QJsonObject &o)
     r.footer = o["footer"].toBool();
     r.space = std::clamp(o["space"].toDouble(), 0.0, 200.0);
     r.table = o["table"].toBool();
+    r.inside = o["inside"].toBool();
+    if (const QJsonArray l = o["list"].toArray(); l.size() == 2)
+        r.list = QPointF(l[0].toDouble(), l[1].toDouble());
     r.numbers = o["numbers"].toBool();
     r.first = std::clamp(o["first"].toInt(1), 1, 9999);
     r.north = o["north"].toBool();
     r.listMm = std::clamp(o["listMm"].toDouble(2), 1.0, 8.0);
     if (const QJsonArray c = o["center"].toArray(); c.size() == 2)
         r.center = QPointF(c[0].toDouble(), c[1].toDouble());
-    for (const QJsonValue v : o["sheets"].toArray())
-        r.sheets.push_back({{v[0].toDouble(), v[1].toDouble()}, v[2].toBool()});
+    for (const QJsonValue v : o["sheets"].toArray()) {
+        const QJsonArray a = v.toArray();
+        r.sheets.push_back({{a[0].toDouble(), a[1].toDouble()}, a[2].toBool(), a.size() == 5 ? std::optional(QPointF(a[3].toDouble(), a[4].toDouble())) : std::nullopt});
+    }
     return r;
 }
