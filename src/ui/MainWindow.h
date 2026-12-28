@@ -61,6 +61,13 @@ public:
     void moveText(MapView::TextRef t, QPointF by);
     void turnText(MapView::TextRef t, double by);
     void removeText(MapView::TextRef t);
+    void copyText(MapView::TextRef t);
+    void pasteText(QPointF at); // the copied text, or words from another program
+    void leadText(MapView::TextRef t, bool on);
+    // Descriptions used again and again; the user can change the list
+    static QStringList library();
+    static void setLibrary(const QStringList &l);
+    void stackLayers(const QStringList &names, int by); // see Session; remembered for the next drawings
     void setLeaders(const QVector<int> &rows, bool on);
     QString exportPoints(const QString &path) const;
     struct ImportOptions {
@@ -110,7 +117,7 @@ private:
     QLineEdit *prefix_;
     QSpinBox *start_, *stake_;
     QComboBox *crs_, *outCrs_, *decimals_, *scale_, *pointLayer_;
-    QCheckBox *swap_, *withLines_;
+    QCheckBox *swap_, *withLines_, *weights_;
     QComboBox *shape_, *color_;
     QDoubleSpinBox *shapeMm_;
     QPushButton *restore_;
@@ -151,6 +158,7 @@ private:
     void fillPointLayers();
     void showLayer(const QString &name);
     void layerMenu(const QPoint &at);
+    void askColor(const QStringList &names);
     void askExportLayers(const QStringList &layers);
     QWidget *buildSearch();
     QWidget *buildSheets();
@@ -158,8 +166,11 @@ private:
     void setTool(MapView::Mode m, const QString &hint = {});
     void openPrint();
     void changeSheets(const PrintSettings &before);
-    bool askText(QString &text, double &angle, double &mm, const QString &title);
-    void askNote(QPointF at);
+    bool askText(QString &text, double &angle, double &mm, const QString &title, bool *leader = nullptr);
+    void askNote(QPointF at, const QString &text = {});
+    void textMenu(QPointF at, QPoint global);
+    QPointF besideTip(QPointF tip, const Note &n) const; // place for a text on a leader, file axes
+    std::optional<Note> copied_;
     void askChange(MapView::TextRef t);
     void closeSearch();
     void setPointStyle();
@@ -202,6 +213,7 @@ private:
     void tellNumbers();
     QString pointHint() const;
     void remember(const QString &path);
+    static double usualMm(); // height of the numbers chosen last time
     void fillRecent();
     void defaultLayout();
     QString recoveryPath() const;

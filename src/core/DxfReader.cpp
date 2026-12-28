@@ -77,6 +77,7 @@ struct Ctx {
     QRgb color = 0;
     int depth = 0;
     int via = -1;        // innermost insert, see Drawing::inserts
+    double mm = -1;      // line width of the insert
 };
 
 class Reader {
@@ -187,6 +188,8 @@ private:
             Layer &l = d_.layers[id];
             l.color = tc >= 0 ? (0xff000000u | unsigned(tc)) : aciColor(std::abs(c));
             l.visible = c >= 0 && !(integer(x, 70, 0) & 1);
+            if (const int w = integer(x, 370, -3); w >= 0)
+                l.mm = w / 100.0;
             i = x.e - 1;
         }
     }
@@ -266,6 +269,8 @@ private:
             p.color = d_.layers[p.layer].color;
         else
             p.color = aciColor(ci);
+        const int w = integer(x, 370, -1); // -1 by layer, -2 by block, -3 default
+        p.mm = w >= 0 ? w / 100.0 : w == -3 ? -1 : w == -2 && c.depth > 0 ? c.mm : d_.layers[p.layer].mm;
         return p;
     }
 
@@ -432,6 +437,7 @@ private:
             p = base(x, c);
         p.closed = fl & 1;
         const double elev = num(x, 30);
+        Width wide;
         qsizetype i = x.e;
         while (i < end) {
             const Ent v = entAt(i, end);
@@ -445,13 +451,28 @@ private:
                 continue;
             p.verts.push_back(vert(m, num(v, 10), num(v, 20), (fl & 8) ? num(v, 30) : elev));
             p.bulge.push_back((fl & 8) ? 0 : sign * num(v, 42));
+            wide.add(num(v, 40, num(x, 40)));
+            wide.add(num(v, 41, num(x, 41)));
         }
+        p.wide = wide.on(m);
         if (mesh)
             ++d_.skipped[QStringLiteral("POLYLINE (siatka)")];
         else if (!skip)
             finishPolyline(p, c);
         return i;
     }
+
+    // Width of a polyline that is equally wide everywhere
+    struct Width {
+        double w = -1;
+        bool same = true;
+        void add(double v)
+        {
+            same = same && (w < 0 || std::abs(v - w) < 1e-9);
+            w = v;
+        }
+        double on(const Affine &m) const { return same && w > 0 ? w * std::sqrt(std::abs(m.det())) : 0; }
+    };
 
     void entity(const Ent &x, const Ctx &c)
     {
@@ -469,7 +490,10 @@ private:
             const double sign = m.det() < 0 ? -1 : 1, z = num(x, 38);
             p.closed = integer(x, 70, 0) & 1;
             double px = 0;
+            Width wide;
             for (qsizetype i = x.b + 1; i < x.e; ++i) {
+                if (t_[i].code == 43 || t_[i].code == 40 || t_[i].code == 41)
+                    wide.add(number(i));
                 if (t_[i].code == 10) {
                     px = number(i);
                 } else if (t_[i].code == 20) {
@@ -479,6 +503,7 @@ private:
                     p.bulge.last() = sign * number(i);
                 }
             }
+            p.wide = wide.on(m);
             finishPolyline(p, c);
         } else if (t == "CIRCLE" || t == "ARC") {
             Prim p = base(x, c);
@@ -598,6 +623,7 @@ private:
         Ctx in;
         in.layer = own.layer;
         in.color = own.color;
+        in.mm = own.mm;
         in.depth = c.depth + 1;
         in.via = insertId(c.via, own.layer);
         if (dimension) { // dimension geometry is already in place

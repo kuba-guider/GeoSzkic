@@ -6,7 +6,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
-const QVector<int> kScales{100, 200, 250, 500, 1000, 2000, 5000, 10000, 25000, 50000};
+const QVector<int> kScales{50, 100, 200, 250, 500, 1000, 2000, 5000, 10000, 25000, 50000};
 
 int fitScale(QSizeF m, QSizeF mm)
 {
@@ -23,6 +23,7 @@ namespace {
 struct Seg { // segment with thickness 2r
     QPointF a, b;
     double r;
+    bool line = false; // of the drawing, not a text or a point
 };
 
 bool hits(const QRectF &box, const Seg &s, double margin)
@@ -126,7 +127,7 @@ private:
     bool near_ = true;
     QVector<bool> shown_;
     mutable qint64 work_ = 0; // comparisons done; the limit prevents a freeze with thousands of points at a small scale
-    static constexpr qint64 kMaxWork = 60'000'000;
+    static constexpr qint64 kMaxWork = 60'000'000, kMoreWork = 20'000'000; // more: for numbers without free space
     std::unordered_set<Grid::Key> active_;
     std::vector<Seg> segs_;
     std::vector<std::pair<Grid::Key, int>> index_; // line cells, sorted
@@ -135,9 +136,9 @@ private:
 
     QPointF at(QPointF p) const { return file_ ? p : s_.toWorld(p); }
 
-    void add(QPointF a, QPointF b, double r)
+    void add(QPointF a, QPointF b, double r, bool line = false)
     {
-        const Seg s{a, b, r};
+        const Seg s{a, b, r, line};
         const int id = int(segs_.size());
         bool used = false;
         grid_.cellsOf(s, 0, [&](Grid::Key k) {
@@ -157,10 +158,12 @@ private:
             if (!d.isShown(p))
                 continue;
             if (p.type == Prim::Path) {
+                // the free margin covers the usual thin lines
+                const double half = s_.lineWeights() ? std::max(p.wide, p.mm * scale_ / 1000) / 2 : 0, r = std::max(0.0, half - 0.0001 * scale_);
                 for (qsizetype i = 1; i < p.pts.size(); ++i)
-                    add(at(p.pts[i - 1]), at(p.pts[i]), 0);
+                    add(at(p.pts[i - 1]), at(p.pts[i]), r, true);
                 for (qsizetype i = 0; i < p.arrow.size(); ++i)
-                    add(at(p.arrow[i]), at(p.arrow[(i + 1) % p.arrow.size()]), 0);
+                    add(at(p.arrow[i]), at(p.arrow[(i + 1) % p.arrow.size()]), 0, true);
             } else if (p.type == Prim::Point) {
                 add(at(p.pts[0]), at(p.pts[0]), z_.marker);
             } else {
@@ -184,6 +187,9 @@ private:
                     u = s_.toFile(u);
                     down = s_.toFile(down);
                 }
+                if (const QVector<QPointF> lead = leaderOf(TextShape{n.text, s_.toWorld(n.at), {std::cos(a), std::sin(a)}, h, 0, 2}, s_.toWorld(n.tip)); n.leader && !lead.isEmpty())
+                    for (int i = 0; i < 2; ++i)
+                        add(at(s_.toFile(lead[i])), at(s_.toFile(lead[i + 1])), 0, true);
                 double y = h / 2;
                 for (const QString &l : n.text.split(u'\n')) {
                     const QPointF o = at(n.at) + down * y;
@@ -198,7 +204,7 @@ private:
                     q = {g.a.p()};
                     flattenBulge(g.a.p(), g.b.p(), g.bulge, q);
                     for (qsizetype i = 1; i < q.size(); ++i)
-                        add(at(q[i - 1]), at(q[i]), 0);
+                        add(at(q[i - 1]), at(q[i]), 0, true);
                 }
         for (qsizetype i = 0; i < shown_.size(); ++i)
             if (const QPointF p = at(s_.state().points[i].v.p()); shown_[i])
@@ -206,16 +212,17 @@ private:
         std::sort(index_.begin(), index_.end());
     }
 
-    bool isFree(const QRectF &r) const
+    // loose: only thin lines may be covered, but no texts, points or other numbers
+    bool isFree(const QRectF &r, bool loose = false) const
     {
-        if (++work_ > kMaxWork)
+        if (++work_ > kMaxWork + (loose ? kMoreWork : 0))
             return false;
         const double m = margin_;
         const QRectF big(r.left() - m, r.top() - m, r.width() + 2 * m, r.height() + 2 * m);
         bool ok = true;
         grid_.cellsOf(big.adjusted(-z_.marker, -z_.marker, z_.marker, z_.marker), [&](Grid::Key k) {
             for (auto it = std::lower_bound(index_.begin(), index_.end(), std::pair(k, 0)); it != index_.end() && it->first == k; ++it, ++work_)
-                if (hits(r, segs_[size_t(it->second)], m)) {
+                if (const Seg &o = segs_[size_t(it->second)]; !(loose && o.line) && hits(r, o, m)) {
                     ok = false;
                     return true;
                 }
@@ -225,7 +232,7 @@ private:
                         ok = false;
                         return true;
                     }
-            if (const auto l = leaders_.find(k); l != leaders_.end())
+            if (const auto l = leaders_.find(k); !loose && l != leaders_.end())
                 for (const Seg &o : l->second)
                     if (hits(r, o, m)) {
                         ok = false;
@@ -248,10 +255,10 @@ private:
         return ok;
     }
 
-    bool tryAt(QPointF center, QPointF p, PlacedLabel &l) const
+    bool tryAt(QPointF center, QPointF p, PlacedLabel &l, bool loose = false) const
     {
         l.box.moveCenter(center);
-        if (!isFree(l.box))
+        if (!isFree(l.box, loose))
             return false;
         l.to = {std::clamp(p.x(), l.box.left(), l.box.right()), std::clamp(p.y(), l.box.top(), l.box.bottom())};
         const QPointF d = l.to - p;
@@ -304,13 +311,20 @@ private:
                 }
             }
         }
+        if (!found) { // the closest place, even on a line: the user moves it by hand if need be
+            l.forced = true;
+            const QPointF start = sp.moved ? p + at(sp.label) : p;
+            for (int k = sp.moved ? 0 : 1; !found && k <= 14 && work_ < kMaxWork + kMoreWork; ++k)
+                for (int i = 0; !found && i < 16; ++i) {
+                    const double a = M_PI / 4 + (i % 2 ? -1 : 1) * double((i + 1) / 2) * M_PI / 8, cs = std::cos(a), sn = std::sin(a);
+                    const double t = sp.moved ? 0 : std::min(half.width() / std::max(std::abs(cs), 1e-9), half.height() / std::max(std::abs(sn), 1e-9)) + z_.marker + margin_;
+                    found = tryAt(start + QPointF(cs, sn) * (t + h * 0.4 * (sp.moved ? k : k - 1)), p, l, true);
+                }
+        }
         if (!found) {
-            l.ok = false;
             l.leader = false;
             l.box.moveCenter(p + (sp.moved ? at(sp.label) : QPointF(half.width() + z_.marker * 2, half.height() + z_.marker * 2)));
         }
-        if (!found) // it is not drawn, so it blocks nothing
-            return l;
         l.leader = l.leader && !sp.noLeader;
         grid_.cellsOf(l.box, [&](Grid::Key k) {
             boxes_[k].push_back(l.box);

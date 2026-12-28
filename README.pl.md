@@ -18,19 +18,22 @@ Natywny program dla geodetów do pracy z rysunkami DXF. Pokazuje rysunek, rozbij
 ## Funkcje
 
 - **Podgląd** z włączaniem warstw; prawy przycisk na warstwie pozwala poznać łączną długość jej linii, pokazać tylko ją, usunąć albo wyeksportować; kilka warstw można zapisać do jednego DXF
+- **Wygląd warstw**: grubości linii z DXF, własny kolor, przesuwanie na spód lub wierzch; zapisany DXF się przez to nie zmienia
 - **Ukrycie warstwy**, np. jednego kabla, ukrywa też punkty, które na nim leżą
 - **Szukanie** (Ctrl+F) tekstów na rysunku i numerów punktów
 - **Poligony → linie** na nowej warstwie; wspólne boki powstają raz, a łuki pozostają łukami
 - **Punkty** na załamaniach (W), w dowolnym miejscu na linii (L) albo zupełnie dowolnie, a także wczytywane z TXT/CSV, zapisywane na wybranej warstwie
 - **Punkty do tyczenia**: wszystkie załamania i równy podział długich odcinków, np. co najwyżej co 40 m
+- **Powrót do pracy**: punkty z DXF zapisanego w GeoSzkic po otwarciu znowu można edytować, z numerami na swoich miejscach
 - **Numery punktów**, które omijają linie, opisy, punkty i siebie nawzajem, i które można przeciągać; numer ustawiony dalej stoi na kresce połączonej z punktem. Znak punktu (kółko, kropka lub krzyżyk), jego wielkość i kolor są do wyboru
 - **Numeracja w wybranej kolejności** (N): klikaj punkty po kolei albo całą linię, a wykaz w tabeli ułoży się tak samo
 - **Długość zaznaczonej linii** od początku do końca, także złożonej z kilku kawałków na jednej warstwie, albo suma odcinków między klikniętymi punktami A, B, C…; w metrach ze współrzędnych pliku
 - **Teksty**: własne można wstawiać, przesuwać i obracać; teksty z rysunku też można przesunąć, obrócić, powiększyć, zmienić lub usunąć oraz pokazać większe albo mniejsze
+- **Opisy**: kopiowanie, tekst na odnośniku i własna biblioteka gotowych opisów
 - **Arkusze** ustawiane ręcznie na rysunku, dowolna liczba drukowana razem w wybranej kolejności; na dole można zostawić puste miejsce na tabelkę
 - **Projekty** (`.geoszkic`): punkty, numery, teksty, arkusze i widok zapisują się bez ruszania DXF; rysunek można podmienić na nowszy, a program wskaże, co przestało pasować
 - **Kilka rysunków**: można dołączyć drugi DXF, także z innego układu, i zapisać je razem
-- **Wydruk i PDF** od A4 do A0 w dowolnej skali, z opcjonalną ramką, tabelką, wykazem współrzędnych i numerami stron od wybranego numeru
+- **Wydruk i PDF** od A4 do A0 w dowolnej skali, z opcjonalną ramką, tabelką, wykazem współrzędnych , numerami stron od wybranego numeru i strzałką północy
 - **Układy współrzędnych**: PL-2000 strefy 5–8 i PL-1992, rozpoznawane automatycznie
 - **Górny pasek** podzielony na podpisane grupy: Projekt, Edycja, Widok, Rysunek, Punkty i Drukowanie
 - **Ostatnio otwierane** rysunki i projekty na ekranie startowym i w menu Plik; układ okna i format papieru są pamiętane
@@ -158,7 +161,7 @@ Wysokość numerów podaje się w milimetrach na papierze, więc ułożenie zale
 3. Pozostałe są próbowane na coraz większych okręgach wokół punktu, zaczynając od prawego górnego rogu.
 4. Numer odsunięty dalej dostaje kreskę łączącą, która może przeciąć rysunek, ale nie inny numer.
 
-Odstęp wynosi 0,18 wysokości numeru, ale co najmniej 0,3 mm na papierze. Algorytm jest zachłanny, nie szuka najlepszego ułożenia całości, i ma limit 60 milionów porównań, żeby gęsty rysunek w małej skali nie zawiesił programu. Numer bez wolnego miejsca jest ukrywany, a program to zgłasza. W zapisanym DXF zostaje, ale może leżeć na linii.
+Odstęp wynosi 0,18 wysokości numeru, ale co najmniej 0,3 mm na papierze. Algorytm jest zachłanny, nie szuka najlepszego ułożenia całości, i ma limit 60 milionów porównań, żeby gęsty rysunek w małej skali nie zawiesił programu. Numer bez wolnego miejsca trafia w najbliższe miejsce bez innych numerów i tekstów, nawet na linię, a program podaje, ile takich jest.
 
 ### Tolerancje
 

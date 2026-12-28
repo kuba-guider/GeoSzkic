@@ -46,7 +46,8 @@ public:
         return o;
     }
     // aci: colour of the object, 256 = that of its layer
-    void head(const char *type, const QString &layer, const QByteArray &owner, const char *sub, int aci = 256)
+    // weight: line width in 1/100 mm, -1 = that of the layer, -3 = default
+    void head(const char *type, const QString &layer, const QByteArray &owner, const char *sub, int aci = 256, int weight = -1)
     {
         g(0, QByteArray(type));
         if (modern) {
@@ -58,6 +59,8 @@ public:
         g(8, text(layer));
         if (aci != 256)
             i(62, aci);
+        if (weight != -1)
+            i(370, weight);
         if (modern && *sub)
             g(100, QByteArray(sub));
     }
@@ -294,7 +297,8 @@ private:
         const QString n = layer(p.layer);
         const int same = t_.findLayer(n);
         const QRgb own = same >= 0 ? t_.layers[same].color : d_.layers[p.layer].color;
-        o_.head(type, n, owner_, sub, (own & 0xffffff) == (p.color & 0xffffff) ? 256 : nearestAci(p.color));
+        o_.head(type, n, owner_, sub, (own & 0xffffff) == (p.color & 0xffffff) ? 256 : nearestAci(p.color),
+                t_.version < QLatin1String("AC1015") ? -1 : p.mm >= 0 ? qRound(p.mm * 100) : -3);
     }
 
     void polyline(const Prim &p, const QVector<QPointF> &v, const QVector<double> &bulge, bool closed)
@@ -303,10 +307,16 @@ private:
             head("LWPOLYLINE", p, "AcDbPolyline");
             o_.i(90, int(v.size()));
             o_.i(70, closed);
+            if (p.wide > 0)
+                o_.g(43, p.wide);
         } else {
             head("POLYLINE", p, "");
             o_.i(66, 1);
             o_.i(70, closed);
+            if (p.wide > 0) {
+                o_.g(40, p.wide);
+                o_.g(41, p.wide);
+            }
         }
         for (qsizetype i = 0; i < v.size(); ++i) {
             const QPointF q = map(v[i]);
@@ -748,6 +758,12 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
             ents.g(100, QByteArray("AcDbText"));
     }
 
+    for (const ExportMark &m : o.marks) {
+        ents.head("LINE", m.layer, modelSpace, "AcDbLine");
+        ents.xyz(10, {m.a.x(), m.a.y(), 0});
+        ents.xyz(11, {m.b.x(), m.b.y(), 0});
+    }
+
     if (o.join.drawing)
         Joiner(d, o.join, modelSpace, ents).run();
 
@@ -770,6 +786,97 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
     }
     out += QByteArrayView(raw).sliced(at);
     return out;
+}
+
+QByteArray takeSavedPoints(const Drawing &d, QVector<SavedPoint> &out)
+{
+    const QVector<DxfToken> t = tokenizeDxf(d.raw);
+    const auto val = [&](qsizetype i) { return tokenValue(d.raw, t[i]); };
+    struct Ent {
+        qsizetype b = 0, e = 0;
+        QByteArray type, layer, handle;
+        double x = 0, y = 0, z = 0, x2 = 0, y2 = 0, h = 0;
+        int fit = 0;
+        QByteArray text;
+    };
+    QVector<Ent> all;
+    QSet<QByteArray> used; // handles that something in the file refers to
+    QByteArray section;
+    for (qsizetype i = 0; i < t.size(); ++i) {
+        const int c = t[i].code;
+        if (c != 0) {
+            if ((c >= 320 && c <= 369) || (c >= 390 && c <= 399) || c == 480 || c == 481 || c == 1005)
+                used.insert(val(i).toUpper());
+            if (section != "ENTITIES" || all.isEmpty())
+                continue;
+            Ent &x = all.last();
+            const QByteArray v = val(i);
+            switch (c) {
+            case 1: x.text = v; break;
+            case 5: x.handle = v.toUpper(); break;
+            case 8: x.layer = v; break;
+            case 10: x.x = v.toDouble(); break;
+            case 20: x.y = v.toDouble(); break;
+            case 30: x.z = v.toDouble(); break;
+            case 11: x.x2 = v.toDouble(); break;
+            case 21: x.y2 = v.toDouble(); break;
+            case 40: x.h = v.toDouble(); break;
+            case 72: x.fit = v.toInt(); break;
+            default: break;
+            }
+            continue;
+        }
+        const QByteArray type = val(i);
+        if (section == "ENTITIES" && !all.isEmpty())
+            all.last().e = i;
+        if (type == "SECTION" && i + 1 < t.size())
+            section = val(i + 1);
+        else if (section == "ENTITIES")
+        {
+            all.emplace_back();
+            all.last().b = all.last().e = i;
+            all.last().type = type;
+        }
+        if (type == "ENDSEC")
+            section.clear();
+    }
+    const auto free = [&](const Ent &x) { return x.e > x.b && (x.handle.isEmpty() || !used.contains(x.handle)); };
+    const auto same = [](double a, double b) { return std::abs(a - b) < 1e-6; };
+    QVector<Edit> cuts;
+    for (qsizetype i = 0; i + 1 < all.size(); ++i) {
+        const Ent &p = all[i], &n = all[i + 1];
+        if (p.type != "POINT" || n.type != "TEXT" || p.layer != n.layer || n.fit != 5 || n.h <= 0 || n.text.trimmed().isEmpty() || !same(n.y, n.y2) || !free(p) || !free(n))
+            continue;
+        SavedPoint s;
+        s.point.nr = decodeDxfText(n.text, d.utf8, d.codepage);
+        s.point.v = {p.x, p.y, p.z};
+        s.point.layer = decodeDxfText(p.layer, d.utf8, d.codepage);
+        s.at = {n.x, n.y};
+        s.height = n.h;
+        qsizetype last = i + 1;
+        if (i + 3 < all.size()) {
+            const Ent &a = all[i + 2], &b = all[i + 3];
+            // from the point to the line under the number
+            if (a.type == "LINE" && b.type == "LINE" && a.layer == p.layer && b.layer == p.layer && same(a.x2, b.x) && same(a.y2, b.y) && same(b.y, b.y2) && b.y < n.y && n.y - b.y < n.h * 2 && free(a) && free(b)) {
+                s.leader = true;
+                last = i + 3;
+            }
+        }
+        cuts.push_back({t[p.b].pos, t[all[last].e].pos - t[p.b].pos, {}});
+        out.push_back(s);
+        i = last;
+    }
+    if (cuts.isEmpty())
+        return {};
+    QByteArray rest;
+    rest.reserve(d.raw.size());
+    qsizetype at = 0;
+    for (const Edit &c : std::as_const(cuts)) {
+        rest += QByteArrayView(d.raw).sliced(at, c.pos - at);
+        at = c.pos + c.len;
+    }
+    rest += QByteArrayView(d.raw).sliced(at);
+    return rest;
 }
 
 QString layerNameError(const Drawing &d, const QString &name)

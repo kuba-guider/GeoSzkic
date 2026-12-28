@@ -84,6 +84,11 @@ signals:
     void textTurned(MapView::TextRef t, double by);  // degrees, counterclockwise as seen
     void textRemoved(MapView::TextRef t);
     void textSized(MapView::TextRef t, double factor);
+    void textCopied(MapView::TextRef t);
+    void textPasted(QPointF at);                     // file axes
+    void textLeader(MapView::TextRef t, bool on);
+    void textTip(MapView::TextRef t, QPointF at);    // end of the leader moved, file axes
+    void textMenu(QPointF at, QPoint global);        // right click on a free place, file axes
     void sheetsChanged();
     void orderingChanged();
     void numberPoint(int point);
@@ -144,8 +149,9 @@ private:
     void idleCursor(QPointF at);
 
     TextRef text_, hoverText_;
-    enum { None, Move, Turn } textDrag_ = None;
+    enum { None, Move, Turn, Tip } textDrag_ = None;
     TextRef textAt(QPointF at) const;
+    std::optional<QPointF> leaderTip() const; // of the chosen text [px]
     double turned(QPointF to) const; // angle for the handle dragged to this place
     void drawTexts(QPainter &p) const;
 

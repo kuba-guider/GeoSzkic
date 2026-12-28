@@ -84,10 +84,10 @@ private:
     QLineEdit *title_;
     QComboBox *paper_, *orient_, *scale_, *range_;
     QPushButton *fit_, *middle_;
-    QCheckBox *labels_, *frame_, *table_, *numbers_;
+    QCheckBox *labels_, *frame_, *table_, *numbers_, *north_;
     QSpinBox *first_;
     QComboBox *foot_;
-    QDoubleSpinBox *space_;
+    QDoubleSpinBox *space_, *listMm_;
     QLabel *info_, *pageInfo_;
     QPushButton *prev_, *next_;
 

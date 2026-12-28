@@ -36,10 +36,27 @@ static Drawing readChecked(const QString &path)
     return d;
 }
 
+static Drawing takeSaved(Drawing d, QVector<SavedPoint> &saved)
+{
+    saved.clear();
+    const QByteArray rest = takeSavedPoints(d, saved);
+    if (saved.isEmpty())
+        return d;
+    Drawing r = readDxf(rest);
+    if (r.prims.isEmpty()) { // nothing but points: they stay the drawing
+        saved.clear();
+        return d;
+    }
+    r.skipped = d.skipped;
+    return r;
+}
+
 // The main drawing with all parts written into it. base: its coordinate system, if known.
-Drawing Session::build(const QString &path, const QVector<Part> &parts, std::optional<CrsGuess> base, QString *note)
+Drawing Session::build(const QString &path, const QVector<Part> &parts, std::optional<CrsGuess> base, QString *note, QVector<SavedPoint> *saved)
 {
     Drawing d = readChecked(path);
+    if (saved)
+        d = takeSaved(std::move(d), *saved);
     if (parts.isEmpty())
         return d;
     const CrsGuess to = base.value_or(guessCrs(middle(d)));
@@ -160,14 +177,16 @@ void Session::attach(const Part &p, QString *note)
 {
     QVector<Part> parts = parts_;
     parts.push_back(p);
-    setDrawing(build(path_, parts, CrsGuess{crs_, swapped_}, note), path_, parts);
+    QVector<SavedPoint> again; // they are among the points already
+    setDrawing(build(path_, parts, CrsGuess{crs_, swapped_}, note, taken_ ? &again : nullptr), path_, parts);
 }
 
 void Session::detach(int part)
 {
     QVector<Part> parts = parts_;
     parts.removeAt(part);
-    setDrawing(build(path_, parts, CrsGuess{crs_, swapped_}), path_, parts);
+    QVector<SavedPoint> again;
+    setDrawing(build(path_, parts, CrsGuess{crs_, swapped_}, nullptr, taken_ ? &again : nullptr), path_, parts);
 }
 
 Session::Lost Session::replace(const QString &path)
@@ -175,7 +194,8 @@ Session::Lost Session::replace(const QString &path)
     const CrsGuess now = guessCrs(middle(readChecked(path)));
     if (now.crs != Crs::Local && crs_ != Crs::Local && (now.crs != crs_ || now.swapped != swapped_))
         throw DxfError(QStringLiteral("Nowy rysunek jest w innym układzie (%1) niż obecny (%2).").arg(crsName(now.crs), crsName(crs_)));
-    return setDrawing(build(path, parts_, CrsGuess{crs_, swapped_}), path, parts_);
+    QVector<SavedPoint> again;
+    return setDrawing(build(path, parts_, CrsGuess{crs_, swapped_}, nullptr, taken_ ? &again : nullptr), path, parts_);
 }
 
 QString Session::fingerprint() const { return QString::fromLatin1(QCryptographicHash::hash(drawing_.raw, QCryptographicHash::Sha1).toHex()); }
@@ -188,7 +208,10 @@ void Session::touch()
 
 void Session::load(const QString &path)
 {
-    drawing_ = readChecked(path); // on error the current drawing is kept
+    QVector<SavedPoint> saved;
+    drawing_ = takeSaved(readChecked(path), saved); // on error the current drawing is kept
+    saved_ = saved;
+    taken_ = !saved.isEmpty();
     path_ = path;
     parts_.clear();
     state_ = {};
@@ -211,9 +234,42 @@ void Session::load(const QString &path)
     // Whole drawing on A4, landscape for wide drawings
     const QSizeF size = visibleBox().size();
     scale_ = fitScale(size, size.width() > size.height() * 1.1 ? QSizeF(261, 174) : QSizeF(174, 261));
+    if (taken_) {
+        for (const SavedPoint &p : std::as_const(saved_))
+            state_.points.push_back(p.point);
+        // The file does not say the scale: the one at which the numbers have a usual height
+        const double wanted = labelMm_, h = saved_[0].height * 1000;
+        int best = 0;
+        for (const int s : kScales)
+            if (const double mm = h / s; mm >= 0.1 && mm <= 10 && (!best || std::abs(std::log(mm / wanted)) < std::abs(std::log(h / best / wanted))))
+                best = s;
+        if (best) {
+            scale_ = best;
+            labelMm_ = h / best;
+        }
+        settleSaved(0);
+    }
     emit loaded();
     ++version_;
     emit changed();
+}
+
+void Session::settleSaved(qsizetype first)
+{
+    QVector<SurveyPoint> &pts = state_.points;
+    const QVector<PlacedLabel> own = layoutLabels(*this, scale_, labelMm_, true);
+    for (qsizetype i = 0; i < saved_.size(); ++i) {
+        const PlacedLabel &l = own[first + i];
+        const QPointF was = saved_[i].at + QPointF(l.box.width() / 2, l.box.height() / 2 - l.descent), off = was - l.box.center();
+        if (std::hypot(off.x(), off.y()) > saved_[i].height * 0.3) { // moved by hand
+            pts[first + i].moved = true;
+            pts[first + i].label = was - pts[first + i].v.p();
+        }
+    }
+    const QVector<PlacedLabel> now = layoutLabels(*this, scale_, labelMm_, true);
+    for (qsizetype i = 0; i < saved_.size(); ++i)
+        pts[first + i].noLeader = now[first + i].leader && !saved_[i].leader;
+    ++version_;
 }
 
 void Session::apply(State s)
@@ -327,7 +383,7 @@ QString Session::LayerInfo::label() const
         info << QString::number(objects);
     if (points)
         info << QStringLiteral("punkty: ") + QString::number(points);
-    return name + QStringLiteral(" (") + info.join(QStringLiteral(", ")) + u')';
+    return name + QStringLiteral(" (") + info.join(QStringLiteral(", ")) + u')' + (rank > 0 ? QStringLiteral("  ↑") : rank < 0 ? QStringLiteral("  ↓") : QString());
 }
 
 QVector<Session::LayerInfo> Session::layerList() const
@@ -342,7 +398,7 @@ QVector<Session::LayerInfo> Session::layerList() const
         if (listed.contains(key))
             return;
         listed.insert(key);
-        r.push_back({name, color, added, objects, count.value(key)});
+        r.push_back({name, color, added, objects, count.value(key), state_.ranks.value(key, 0)});
     };
     for (const AddedLayer &l : state_.added)
         add(l.name, l.color, true, int(l.segs.size()));
@@ -357,12 +413,64 @@ QVector<Session::LayerInfo> Session::layerList() const
             add(p.layer, pointStyle_.color, true, 0);
     for (const Layer &l : drawing_.layers)
         if (!l.removed && (l.count || count.contains(l.name.toUpper())))
-            add(l.name, l.color, false, l.count);
+            add(l.name, state_.colors.value(l.name.toUpper(), l.color), false, l.count);
     QCollator order{QLocale(QLocale::Polish)};
     order.setNumericMode(true); // 2 before 10
     order.setCaseSensitivity(Qt::CaseInsensitive);
     std::stable_sort(r.begin(), r.end(), [&](const LayerInfo &a, const LayerInfo &b) { return order.compare(a.name, b.name) < 0; });
     return r;
+}
+
+void Session::stackLayers(const QStringList &names, int by)
+{
+    State s = state_;
+    int lowest = 0, highest = 0;
+    for (const int r : std::as_const(s.ranks))
+        lowest = std::min(lowest, r), highest = std::max(highest, r);
+    for (const QString &n : names) {
+        if (by)
+            s.ranks[n.toUpper()] = by < 0 ? lowest - 1 : highest + 1;
+        else
+            s.ranks.remove(n.toUpper());
+    }
+    apply(std::move(s));
+}
+
+void Session::startAtBack(const QStringList &names)
+{
+    for (const QString &n : names)
+        if (ownsLayer(n))
+            state_.ranks[n.toUpper()] = -1;
+    emit viewChanged();
+}
+
+void Session::colorLayers(const QStringList &names, std::optional<QRgb> color)
+{
+    State s = state_;
+    for (const QString &n : names) {
+        if (ownsLayer(n)) {
+            if (color)
+                s.colors[n.toUpper()] = *color;
+            else
+                s.colors.remove(n.toUpper());
+        }
+        for (AddedLayer &l : s.added)
+            if (color && l.name.compare(n, Qt::CaseInsensitive) == 0)
+                l.color = *color;
+        for (Note &t : s.notes)
+            if (color && t.layer.compare(n, Qt::CaseInsensitive) == 0)
+                t.color = *color;
+    }
+    apply(std::move(s));
+}
+
+void Session::setLineWeights(bool on)
+{
+    if (on == weights_)
+        return;
+    weights_ = on;
+    ++version_;
+    emit viewChanged();
 }
 
 void Session::showOnly(const QStringList &names)
@@ -643,7 +751,7 @@ QJsonObject Session::toJson() const
     }
     QJsonArray notes, edits;
     for (const Note &n : state_.notes)
-        notes.push_back(QJsonArray{n.text, n.at.x(), n.at.y(), n.angle, n.mm, n.layer, double(n.color)});
+        notes.push_back(QJsonArray{n.text, n.at.x(), n.at.y(), n.angle, n.mm, n.layer, double(n.color), n.leader, n.tip.x(), n.tip.y()});
     for (auto it = state_.edits.cbegin(); it != state_.edits.cend(); ++it)
     {
         const auto o = originals_.constFind(it.key());
@@ -662,7 +770,12 @@ QJsonObject Session::toJson() const
     for (int i = 0; i < touching_->size(); ++i)
         if ((*touching_)[i].isEmpty())
             loose.push_back(i);
-    return {{"loose", loose}, {"notes", notes}, {"edits", edits}, {"textScale", textScale_}, {"parts", parts}, {"hidden", hidden}, {"content", fingerprint()}, {"path", path_}, {"crs", int(crs_)}, {"out", int(outCrs_)}, {"swap", swapped_}, {"scale", scale_}, {"labelMm", labelMm_}, {"removed", QJsonArray::fromStringList(QStringList(state_.removed.cbegin(), state_.removed.cend()))}, {"points", pts}, {"added", added}};
+    QJsonObject ranks, colors;
+    for (auto it = state_.ranks.cbegin(); it != state_.ranks.cend(); ++it)
+        ranks[it.key()] = *it;
+    for (auto it = state_.colors.cbegin(); it != state_.colors.cend(); ++it)
+        colors[it.key()] = double(*it);
+    return {{"taken", taken_}, {"ranks", ranks}, {"colors", colors}, {"weights", weights_}, {"loose", loose}, {"notes", notes}, {"edits", edits}, {"textScale", textScale_}, {"parts", parts}, {"hidden", hidden}, {"content", fingerprint()}, {"path", path_}, {"crs", int(crs_)}, {"out", int(outCrs_)}, {"swap", swapped_}, {"scale", scale_}, {"labelMm", labelMm_}, {"removed", QJsonArray::fromStringList(QStringList(state_.removed.cbegin(), state_.removed.cend()))}, {"points", pts}, {"added", added}};
 }
 
 Session::Lost Session::restore(const QJsonObject &o, const QString &drawing)
@@ -672,9 +785,20 @@ Session::Lost Session::restore(const QJsonObject &o, const QString &drawing)
     QVector<Part> parts;
     for (const QJsonValue v : o["parts"].toArray())
         parts.push_back({v["path"].toString(), v["ownLayers"].toBool()});
-    Drawing joined = build(path, parts, base); // before anything is changed
+    // Projects made before the points could be taken out of the drawing get them now
+    QVector<SavedPoint> saved;
+    bool take = o["taken"].toBool(), late = false;
+    Drawing joined = build(path, parts, base, nullptr, take ? &saved : nullptr); // before anything is changed
+    const auto sum = [](const Drawing &d) { return QString::fromLatin1(QCryptographicHash::hash(d.raw, QCryptographicHash::Sha1).toHex()); };
+    const bool other = o.contains("content") && o["content"].toString() != sum(joined);
+    if (!take && !o.contains("taken")) {
+        joined = build(path, parts, base, nullptr, &saved);
+        take = late = !saved.isEmpty();
+    }
     load(path);
     drawing_ = std::move(joined);
+    taken_ = take;
+    saved_ = late ? saved : QVector<SavedPoint>();
     parts_ = parts;
     Lost lost;
     QVector<Anchor> texts;
@@ -697,13 +821,35 @@ Session::Lost Session::restore(const QJsonObject &o, const QString &drawing)
     }
     for (const QJsonValue v : o["notes"].toArray()) {
         const QJsonArray a = v.toArray();
-        s.notes.push_back({a[0].toString(), {a[1].toDouble(), a[2].toDouble()}, a[3].toDouble(), a[4].toDouble(), a[5].toString(), QRgb(a[6].toDouble())});
+        s.notes.push_back({a[0].toString(), {a[1].toDouble(), a[2].toDouble()}, a[3].toDouble(), a[4].toDouble(), a[5].toString(), QRgb(a[6].toDouble()), a[7].toBool(), {a[8].toDouble(), a[9].toDouble()}});
     }
     for (const QJsonValue v : o["edits"].toArray()) {
         const QJsonArray a = v.toArray();
         texts.push_back({{a[3].isString() ? a[3].toString(QStringLiteral("")) : QString(), {a[4].toDouble(), a[5].toDouble()}, a[6].toDouble(), a[7].toBool(), a[8].toDouble(1)}, a[0].toString(), {a[1].toDouble(), a[2].toDouble()}});
     }
     s.edits = matchTexts(drawing_, texts, &lost.texts);
+    if (late) {
+        PointIndex places;
+        QSet<QString> numbers;
+        for (const SurveyPoint &p : std::as_const(s.points)) {
+            places.insert(p.v, 0);
+            numbers.insert(p.nr);
+        }
+        saved_.removeIf([&](const SavedPoint &p) { return places.find(p.point.v) >= 0; });
+        for (SavedPoint &p : saved_) {
+            for (int k = 2; numbers.contains(p.point.nr); ++k)
+                if (const QString nr = p.point.nr + QStringLiteral("_%1").arg(k); !numbers.contains(nr))
+                    p.point.nr = nr;
+            numbers.insert(p.point.nr);
+            s.points.push_back(p.point);
+        }
+    }
+    const QJsonObject ranks = o["ranks"].toObject(), colors = o["colors"].toObject();
+    for (auto it = ranks.begin(); it != ranks.end(); ++it)
+        s.ranks[it.key()] = it.value().toInt();
+    for (auto it = colors.begin(); it != colors.end(); ++it)
+        s.colors[it.key()] = QRgb(it.value().toDouble());
+    weights_ = o["weights"].toBool(true);
     crs_ = Crs(o["crs"].toInt());
     outCrs_ = Crs(o["out"].toInt());
     swapped_ = o["swap"].toBool();
@@ -721,7 +867,9 @@ Session::Lost Session::restore(const QJsonObject &o, const QString &drawing)
         if (o.contains("hidden") && !o["hidden"].toArray().contains(l.name.toUpper()))
             l.visible = true;
     setTextScale(o["textScale"].toDouble(1));
-    if (o.contains("content") && o["content"].toString() != fingerprint()) { // another version of the drawing
+    if (late && !saved_.isEmpty())
+        settleSaved(state_.points.size() - saved_.size());
+    if (other) { // another version of the drawing
         const QVector<QVector<int>> at = layersAtPoints(drawing_, state_.added, state_.points);
         const QSet<int> loose = [&] {
             QSet<int> r;
@@ -730,7 +878,7 @@ Session::Lost Session::restore(const QJsonObject &o, const QString &drawing)
             return r;
         }();
         for (int i = 0; i < at.size(); ++i)
-            if (at[i].isEmpty() && !loose.contains(i))
+            if (at[i].isEmpty() && !loose.contains(i) && i < o["points"].toArray().size())
                 lost.points << i;
     }
     return lost;

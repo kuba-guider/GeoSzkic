@@ -24,6 +24,8 @@ struct PrintSettings {
     bool table = false;
     bool numbers = false;               // page numbers above the frame
     int first = 1;                      // number of the first page
+    bool north = false;                 // arrow in the upper right corner of the drawing
+    double listMm = 2;                  // text height in the coordinate list
     QVector<Spot> sheets = {};          // empty = one sheet at `center`
 
     int maps() const { return sheets.isEmpty() ? 1 : int(sheets.size()); }

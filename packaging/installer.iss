@@ -66,3 +66,24 @@ Root: HKA; Subkey: "Software\Classes\.dxf\OpenWithProgids"; ValueType: string; V
 
 [Run]
 Filename: "{app}\GeoSzkic.exe"; Description: "{cm:LaunchProgram,GeoSzkic}"; Flags: nowait postinstall skipifsilent
+
+[Code]
+// [InstallDelete] tries only once. Another program, e.g. an antivirus, can hold the old
+// file for a moment, so it is tried again here for up to 10 seconds.
+procedure CurStepChanged(CurStep: TSetupStep);
+var
+  Old: String;
+  I: Integer;
+begin
+  if CurStep <> ssPostInstall then
+    Exit;
+  Old := ExpandConstant('{app}\geoTools.exe');
+  for I := 1 to 20 do
+  begin
+    if not FileExists(Old) then
+      Break;
+    if DeleteFile(Old) then
+      Break;
+    Sleep(500);
+  end;
+end;

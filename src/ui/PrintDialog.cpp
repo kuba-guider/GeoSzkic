@@ -38,6 +38,8 @@ void drawMap(QPainter &p, double k, const Session &s, const PrintSettings &o, co
     v.size = sh.map.size() * k;
     RenderStyle st;
     st.line = std::max(0.18 * k, minLine);
+    st.mm = k;
+    st.thin = std::max(0.09 * k, minLine);
     st.added = std::max(0.35 * k, minLine * 1.5);
     st.point = s.pointStyle().mm / 2 * k;
     st.minText = 0.5 * k;
@@ -62,6 +64,29 @@ void drawPageNumber(QPainter &p, double k, const PrintSettings &o, const Sheet &
     drawCadText(p, QPointF(sh.page.center().x(), sh.page.top() - 1.7) * k, QStringLiteral("- %1 -").arg(o.first + index), 3 * k, 0, 1, 0);
 }
 
+// North is always up. The white edge keeps the arrow readable on top of the drawing.
+void drawNorth(QPainter &p, double k, const Sheet &sh)
+{
+    const double x = sh.map.right() - 9, y = sh.map.top() + 5;
+    const auto shape = [&](std::initializer_list<QPointF> pts) {
+        QPolygonF f;
+        for (const QPointF &q : pts)
+            f << (QPointF(x, y) + q) * k;
+        return f;
+    };
+    const QPolygonF whole = shape({{0, 5}, {-4, 19}, {0, 16}, {4, 19}}), right = shape({{0, 5}, {0, 16}, {4, 19}});
+    p.setRenderHint(QPainter::Antialiasing);
+    p.setBrush(Qt::white);
+    p.setPen(QPen(Qt::white, 2 * k, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+    p.drawPolygon(whole);
+    p.drawEllipse(QPointF(x, y + 1.7) * k, 2 * k, 2 * k);
+    p.setPen(QPen(Qt::black, 0.3 * k, Qt::SolidLine, Qt::RoundCap, Qt::MiterJoin));
+    p.drawPolygon(whole);
+    p.setBrush(Qt::black);
+    p.drawPolygon(right);
+    drawCadText(p, QPointF(x, y + 3.6) * k, QStringLiteral("N"), 3.8 * k, 0, 1, 0);
+}
+
 void drawSurround(QPainter &p, double k, const Session &s, const PrintSettings &o, const Sheet &sh, int number)
 {
     const auto text = [&](double x, double y, const QString &t, double h, int al = 0) { drawCadText(p, {x * k, y * k}, t, h * k, 0, al, 0); };
@@ -71,6 +96,8 @@ void drawSurround(QPainter &p, double k, const Session &s, const PrintSettings &
     if (o.frame)
         p.drawRect(scaled(sh.map, k));
     drawPageNumber(p, k, o, sh, number);
+    if (o.north)
+        drawNorth(p, k, sh);
     if (!o.footer)
         return;
     p.drawRect(scaled(sh.foot, k));
@@ -105,24 +132,24 @@ void drawSurround(QPainter &p, double k, const Session &s, const PrintSettings &
 
 // Coordinate list layout
 struct ListLayout {
-    static constexpr double rowH = 5.5, top = 14, gap = 5;
+    static constexpr double top = 14, gap = 5;
     int cols, rows, pages;
-    double colW;
-    ListLayout(const Sheet &sh, const PointModel &pts)
+    double f, rowH, colW; // f: size of the text, 1 = 2 mm
+    ListLayout(const Sheet &sh, const PointModel &pts, double mm) : f(mm / 2), rowH(5.5 * f)
     {
-        cols = std::max(1, int(sh.page.width() / (pts.header().size() > 3 ? 95 : 85)));
+        cols = std::max(1, int(sh.page.width() / ((pts.header().size() > 3 ? 95 : 85) * f)));
         colW = (sh.page.width() - (cols - 1) * gap) / cols;
         rows = std::max(1, int((sh.page.height() - top) / rowH) - 1);
         pages = (int(pts.visibleRows().size()) + rows * cols - 1) / (rows * cols);
     }
 };
 
-int pageCount(const PointModel &pts, const PrintSettings &o) { return o.maps() + (o.table && !pts.visibleRows().isEmpty() ? ListLayout(sheetFor(o), pts).pages : 0); }
+int pageCount(const PointModel &pts, const PrintSettings &o) { return o.maps() + (o.table && !pts.visibleRows().isEmpty() ? ListLayout(sheetFor(o), pts, o.listMm).pages : 0); }
 
 void drawList(QPainter &p, double k, const Session &s, const PointModel &pts, const PrintSettings &o, const Sheet &sh, int pg)
 {
     const auto text = [&](double x, double y, const QString &t, double h, int al = 0) { drawCadText(p, {x * k, y * k}, t, h * k, 0, al, 0); };
-    const ListLayout l(sh, pts);
+    const ListLayout l(sh, pts, o.listMm);
     const QRectF &page = sh.page;
     const QStringList head = pts.header();
     const QVector<int> shown = pts.visibleRows();
@@ -143,9 +170,10 @@ void drawList(QPainter &p, double k, const Session &s, const PointModel &pts, co
             p.setBrush(header ? QBrush(QColor(232, 235, 239)) : QBrush(Qt::NoBrush));
             p.drawRect(scaled(cell, k));
             p.setPen(Qt::black);
-            text(x + 1.5, cell.top() + 3.8, cells[0], 2);
+            const double base = cell.top() + 3.8 * l.f, h = 2 * l.f;
+            text(x + 1.5 * l.f, base, cells[0], h);
             for (int j = 1; j < cells.size(); ++j)
-                text(x + nrW + w * j - 1.5, cell.top() + 3.8, cells[j], 2, 2);
+                text(x + nrW + w * j - 1.5 * l.f, base, cells[j], h, 2);
         };
         const int first = pg * l.rows * l.cols + c * l.rows;
         if (first >= n)
@@ -166,7 +194,7 @@ bool drawingFits(const Session &s, const PrintSettings &o)
 
 int crowdedCount(const QVector<PlacedLabel> &l)
 {
-    return int(std::count_if(l.cbegin(), l.cend(), [](const PlacedLabel &q) { return !q.ok; }));
+    return int(std::count_if(l.cbegin(), l.cend(), [](const PlacedLabel &q) { return q.forced; }));
 }
 
 } // namespace
@@ -399,6 +427,17 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     labels_->setChecked(o.labels);
     frame_->setChecked(o.frame);
     table_->setChecked(o.table);
+    north_ = new QCheckBox(QStringLiteral("Strzałka północy"));
+    north_->setToolTip(QStringLiteral("W prawym górnym rogu rysunku"));
+    north_->setChecked(o.north);
+    listMm_ = new QDoubleSpinBox;
+    listMm_->setRange(1, 8);
+    listMm_->setDecimals(1);
+    listMm_->setSingleStep(0.5);
+    listMm_->setSuffix(QStringLiteral(" mm"));
+    listMm_->setValue(o.listMm);
+    listMm_->setToolTip(QStringLiteral("Wysokość tekstu w wykazie współrzędnych"));
+    listMm_->setEnabled(o.table);
     numbers_ = new QCheckBox(QStringLiteral("Numeruj strony od"));
     numbers_->setToolTip(QStringLiteral("Numer na środku nad ramką"));
     numbers_->setChecked(o.numbers);
@@ -425,11 +464,13 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     form->addRow(viewBtn);
     form->addRow(labels_);
     form->addRow(frame_);
+    form->addRow(north_);
     auto *bottom = new QHBoxLayout;
     bottom->addWidget(foot_, 1);
     bottom->addWidget(space_);
     form->addRow(bottom);
     form->addRow(table_);
+    form->addRow(QStringLiteral("Tekst wykazu"), listMm_);
     auto *pages = new QHBoxLayout;
     pages->addWidget(numbers_);
     pages->addWidget(first_, 1);
@@ -492,9 +533,10 @@ PrintDialog::PrintDialog(Session &s, const PointModel &pts, PrintSettings &o, QP
     connect(title_, &QLineEdit::textChanged, this, changed);
     for (QComboBox *w : {paper_, orient_})
         connect(w, &QComboBox::currentIndexChanged, this, changed);
-    for (QCheckBox *w : {labels_, frame_, table_, numbers_})
+    for (QCheckBox *w : {labels_, frame_, table_, numbers_, north_})
         connect(w, &QCheckBox::toggled, this, changed);
     connect(first_, &QSpinBox::valueChanged, this, changed);
+    connect(listMm_, &QDoubleSpinBox::valueChanged, this, changed);
     connect(foot_, &QComboBox::currentIndexChanged, this, changed);
     connect(space_, &QDoubleSpinBox::valueChanged, this, changed);
     connect(scale_, &QComboBox::activated, this, &PrintDialog::applyScale);
@@ -549,6 +591,9 @@ void PrintDialog::readControls()
         keepTogether(before, s_.sketchScale(), o_, s_.sketchScale());
     o_.table = table_->isChecked();
     o_.numbers = numbers_->isChecked();
+    o_.north = north_->isChecked();
+    o_.listMm = listMm_->value();
+    listMm_->setEnabled(o_.table);
     o_.first = first_->value();
     first_->setEnabled(o_.numbers);
 }
@@ -605,7 +650,7 @@ void PrintDialog::update()
     if (!placed && !drawingFits(s_, o_))
         warn << QStringLiteral("Część rysunku wychodzi poza arkusz.");
     if (const int n = o_.labels ? crowdedCount(preview_->labels()) : 0)
-        warn << QStringLiteral("Nie wydrukują się numery, dla których brakuje miejsca: %1. Wybierz większą skalę lub mniejszą wysokość numerów.").arg(n);
+        warn << QStringLiteral("Numery bez wolnego miejsca: %1. Mogą leżeć na liniach, przesuń je ręcznie na rysunku.").arg(n);
     info_->setText(warn.join(u'\n'));
 }
 

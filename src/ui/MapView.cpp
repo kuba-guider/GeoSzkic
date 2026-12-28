@@ -534,6 +534,8 @@ void MapView::paintEvent(QPaintEvent *)
         st.labelHeight = z.height;
         st.hideLabel = drag_ ? grabbed_ : -1;
         st.point = std::max(1.3, z.marker * v_.scale);
+        st.mm = v_.scale * s_->sketchScale() / 1000; // as on paper, but not so thick that it hides the place
+        st.most = 8;
         if (drag_ && textDrag_ != None && text_.note >= 0)
             st.hideNote = &s_->state().notes.at(text_.note);
         renderDrawing(q, *s_, v_, st);
@@ -620,6 +622,8 @@ void MapView::mousePressEvent(QMouseEvent *e)
         const QPointF h = text_.valid() ? textHandle() - press_ : QPointF(1e9, 0);
         if (std::hypot(h.x(), h.y()) < 10) {
             textDrag_ = Turn;
+        } else if (const auto tip = leaderTip(); tip && std::hypot(tip->x() - press_.x(), tip->y() - press_.y()) < 10) {
+            textDrag_ = Tip;
         } else {
             text_ = textAt(press_);
             textDrag_ = text_.valid() ? Move : None;
@@ -679,7 +683,8 @@ void MapView::mouseMoveEvent(QMouseEvent *e)
     } else if (mode_ == Texts) {
         hoverText_ = textAt(at);
         const QPointF h = text_.valid() ? textHandle() - at : QPointF(1e9, 0);
-        setCursor(std::hypot(h.x(), h.y()) < 10 ? Qt::PointingHandCursor : hoverText_.valid() ? Qt::OpenHandCursor : Qt::IBeamCursor);
+        const auto tip = leaderTip();
+        setCursor(std::hypot(h.x(), h.y()) < 10 || (tip && std::hypot(tip->x() - at.x(), tip->y() - at.y()) < 10) ? Qt::PointingHandCursor : hoverText_.valid() ? Qt::OpenHandCursor : Qt::IBeamCursor);
         update();
     } else if (mode_ == Sheets && print_) {
         ghost_.reset();
@@ -706,6 +711,8 @@ void MapView::mouseReleaseEvent(QMouseEvent *e)
         dirty_ = true;
         if (dragged && what == Move)
             emit textMoved(text_, s_->toFile(v_.toWorld(e->position())) - s_->toFile(v_.toWorld(press_)));
+        else if (dragged && what == Tip)
+            emit textTip(text_, s_->toFile(v_.toWorld(e->position())));
         else if (dragged)
             emit textTurned(text_, turned(e->position()));
         return update();
@@ -827,9 +834,14 @@ void MapView::contextMenuEvent(QContextMenuEvent *e)
     if (mode_ == Texts) {
         const TextRef t = textAt(e->pos());
         if (!t.valid())
-            return;
+            return emit textMenu(s_->toFile(v_.toWorld(e->pos())), e->globalPos());
         chooseText(t);
         add(QStringLiteral("Zmień tekst…"), [this, t] { emit textEdit(t); });
+        add(QStringLiteral("Kopiuj"), [this, t] { emit textCopied(t); });
+        if (t.note >= 0) {
+            const bool on = s_->state().notes[t.note].leader;
+            add(on ? QStringLiteral("Usuń odnośnik") : QStringLiteral("Dodaj odnośnik"), [this, t, on] { emit textLeader(t, !on); });
+        }
         add(QStringLiteral("Obróć o 90°"), [this, t] { emit textTurned(t, 90); });
         add(QStringLiteral("Większy (+)"), [this, t] { emit textSized(t, 1.1); });
         add(QStringLiteral("Mniejszy (−)"), [this, t] { emit textSized(t, 1 / 1.1); });
@@ -984,7 +996,11 @@ void MapView::keyPressEvent(QKeyEvent *e)
         update();
     }
     const bool del = e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace;
-    if (mode_ == Texts && del && text_.valid())
+    if (mode_ == Texts && text_.valid() && e->matches(QKeySequence::Copy))
+        emit textCopied(text_);
+    else if (mode_ == Texts && e->matches(QKeySequence::Paste))
+        emit textPasted(s_->toFile(v_.toWorld(mouse_.value_or(QPointF(width() / 2.0, height() / 2.0)))));
+    else if (mode_ == Texts && del && text_.valid())
         emit textRemoved(text_);
     else if (mode_ == Texts && text_.valid() && (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter))
         emit textEdit(text_);
@@ -1040,6 +1056,13 @@ MapView::TextRef MapView::textAt(QPointF at) const
     return {};
 }
 
+std::optional<QPointF> MapView::leaderTip() const
+{
+    if (text_.note < 0 || !s_->state().notes[text_.note].leader)
+        return {};
+    return v_.toScreen(s_->toWorld(s_->state().notes[text_.note].tip));
+}
+
 // The handle sits beside the end that is further from the point the text turns around
 QPointF MapView::textHandle() const
 {
@@ -1090,6 +1113,14 @@ void MapView::drawTexts(QPainter &p) const
         t.dir = {std::cos(a), std::sin(a)};
     }
     outline(t, QPen(blue, 1.5));
+    const auto tip = leaderTip();
+    if (tip && drag_ && textDrag_ != None) {
+        QPolygonF line;
+        for (const QPointF &q : leaderOf(t, textDrag_ == Tip ? v_.toWorld(last_) : v_.toWorld(*tip)))
+            line << v_.toScreen(q);
+        p.setBrush(Qt::NoBrush);
+        p.drawPolyline(line);
+    }
     if (drag_ && textDrag_ != None) {
         p.setPen(blue);
         drawCadText(p, v_.toScreen(t.at), t.text, t.height * v_.scale, -std::atan2(t.dir.y(), t.dir.x()) * 180 / M_PI, t.hAlign, t.vAlign);
@@ -1100,6 +1131,8 @@ void MapView::drawTexts(QPainter &p) const
     p.drawLine(h, h - out * (t.hAlign == 2 ? -17 : 17));
     p.setBrush(Qt::white);
     p.drawEllipse(h, 5, 5);
+    if (tip)
+        p.drawEllipse(*tip, 5, 5);
 }
 
 // ---- Sheets ----
