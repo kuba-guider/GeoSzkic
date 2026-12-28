@@ -3,7 +3,7 @@
 <path d="M343 467L513 827" stroke="#9fd0f0" stroke-width="26" fill="none"/>
 <path d="M205 545L480 390L690 765L330 875Z" stroke="#ffffff" stroke-width="44" stroke-linejoin="round" fill="none"/>
 <path d="M480 390L575 300L885 300" stroke="#ffb454" stroke-width="34" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
-<text x="735" y="258" font-family="Helvetica" font-weight="bold" font-size="200" text-anchor="middle" fill="#ffffff">0.4</text>
+<text x="735" y="258" font-family="Helvetica" font-weight="bold" font-size="200" text-anchor="middle" fill="#ffffff" stroke="#ffffff" stroke-width="9">0.5</text>
 <circle cx="480" cy="390" r="92" fill="#14639c"/>
 <circle cx="480" cy="390" r="66" fill="#ff9a1f"/>
 </svg>

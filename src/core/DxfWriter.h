@@ -18,6 +18,12 @@ struct ExportText {
     double height = 1, angle = 0;
 };
 
+// A straight line belonging to a text, in file axes
+struct ExportMark {
+    QString layer;
+    QPointF a, b;
+};
+
 // Another drawing to be added to the file. Its blocks are taken apart, its curves become
 // circles, arcs or polylines.
 struct ExportJoin {
@@ -32,6 +38,7 @@ struct ExportOptions {
     QVector<AddedLayer> lines;
     QVector<SurveyPoint> points;
     QVector<ExportText> texts;
+    QVector<ExportMark> marks; // on layers of the texts
     QMap<int, TextEdit> edits; // changed texts of the drawing, by Prim::src
     QString pointLayer = QStringLiteral("PUNKTY"); // for points without a layer of their own
     QStringList removeLayers; // leave out everything on these layers
@@ -44,6 +51,17 @@ struct ExportOptions {
 
 // Returns the new file: the original byte for byte plus the appended layers and entities (and an updated $HANDSEED).
 QByteArray appendToDxf(const Drawing &d, const ExportOptions &o);
+
+// A survey point as this program has written it to a file: a point, its number fitted to a fixed
+// width and, for a number further away, two lines.
+struct SavedPoint {
+    SurveyPoint point;
+    QPointF at;        // start of the baseline of the number, file axes
+    double height = 1; // of the number [m]
+    bool leader = false;
+};
+// The file without such points, which can then be edited again. Empty when there are none.
+QByteArray takeSavedPoints(const Drawing &d, QVector<SavedPoint> &out);
 
 // Empty string = valid name, otherwise an error message.
 QString layerNameError(const Drawing &d, const QString &name);

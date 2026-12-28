@@ -46,7 +46,8 @@ public:
         return o;
     }
     // aci: colour of the object, 256 = that of its layer
-    void head(const char *type, const QString &layer, const QByteArray &owner, const char *sub, int aci = 256)
+    // weight: line width in 1/100 mm, -1 = that of the layer, -3 = default
+    void head(const char *type, const QString &layer, const QByteArray &owner, const char *sub, int aci = 256, int weight = -1, const QByteArray &lineType = {})
     {
         g(0, QByteArray(type));
         if (modern) {
@@ -56,8 +57,12 @@ public:
             g(100, QByteArray("AcDbEntity"));
         }
         g(8, text(layer));
+        if (!lineType.isEmpty())
+            g(6, lineType);
         if (aci != 256)
             i(62, aci);
+        if (weight != -1)
+            i(370, weight);
         if (modern && *sub)
             g(100, QByteArray(sub));
     }
@@ -225,7 +230,11 @@ private:
 
 class Joiner {
 public:
-    Joiner(const Drawing &target, const ExportJoin &j, const QByteArray &owner, Out &out) : t_(target), j_(j), d_(*j.drawing), owner_(owner), o_(out) {}
+    // types: names of the line types
+    Joiner(const Drawing &target, const ExportJoin &j, const QByteArray &owner, Out &out, const QHash<QVector<double>, QByteArray> &types = {})
+        : t_(target), j_(j), d_(*j.drawing), owner_(owner), o_(out), types_(types)
+    {
+    }
 
     QString layer(int i) const
     {
@@ -282,6 +291,7 @@ private:
     const Drawing &d_;
     QByteArray owner_;
     Out &o_;
+    QHash<QVector<double>, QByteArray> types_;
 
     static QPointF swap(QPointF p, bool on) { return on ? QPointF(p.y(), p.x()) : p; }
     QPointF fromWorld(QPointF w) const { return swap(j_.convert ? j_.convert(w) : w, j_.targetSwapped); }
@@ -294,7 +304,8 @@ private:
         const QString n = layer(p.layer);
         const int same = t_.findLayer(n);
         const QRgb own = same >= 0 ? t_.layers[same].color : d_.layers[p.layer].color;
-        o_.head(type, n, owner_, sub, (own & 0xffffff) == (p.color & 0xffffff) ? 256 : nearestAci(p.color));
+        o_.head(type, n, owner_, sub, (own & 0xffffff) == (p.color & 0xffffff) ? 256 : nearestAci(p.color),
+                t_.version < QLatin1String("AC1015") ? -1 : p.mm >= 0 ? qRound(p.mm * 100) : -3, p.hatch || p.type != Prim::Path ? QByteArray() : p.dash.isEmpty() ? QByteArray("CONTINUOUS") : types_.value(p.dash));
     }
 
     void polyline(const Prim &p, const QVector<QPointF> &v, const QVector<double> &bulge, bool closed)
@@ -303,10 +314,16 @@ private:
             head("LWPOLYLINE", p, "AcDbPolyline");
             o_.i(90, int(v.size()));
             o_.i(70, closed);
+            if (p.wide > 0)
+                o_.g(43, p.wide);
         } else {
             head("POLYLINE", p, "");
             o_.i(66, 1);
             o_.i(70, closed);
+            if (p.wide > 0) {
+                o_.g(40, p.wide);
+                o_.g(41, p.wide);
+            }
         }
         for (qsizetype i = 0; i < v.size(); ++i) {
             const QPointF q = map(v[i]);
@@ -579,8 +596,8 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
     const auto is = [&](qsizetype i, int code, const char *v) { return t[i].code == code && tokenValue(raw, t[i]) == v; };
 
     // Places in the file that get modified
-    qsizetype entEnd = -1, layerEnd = -1, seed = -1;
-    QByteArray layerTable, modelSpace, section, table, recType, recHandle;
+    qsizetype entEnd = -1, layerEnd = -1, typeEnd = -1, seed = -1;
+    QByteArray layerTable, typeTable, modelSpace, section, table, recType, recHandle;
     QVector<std::pair<int, QByteArray>> layerExtras; // plot style and material: same as layer 0
     QVector<std::pair<int, QByteArray>> cur;
     bool curIsZero = false;
@@ -613,6 +630,8 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
                 table = tokenValue(raw, t[i + 1]);
             else if (recType == "ENDTAB" && section == "TABLES" && table == "LAYER")
                 layerEnd = i;
+            else if (recType == "ENDTAB" && section == "TABLES" && table == "LTYPE")
+                typeEnd = i;
             else if (recType == "ENDSEC" && section == "ENTITIES")
                 entEnd = i;
         } else if (section == "TABLES") {
@@ -621,6 +640,8 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
                 recHandle = v;
             if (recType == "TABLE" && table == "LAYER" && c == 5)
                 layerTable = v;
+            if (recType == "TABLE" && table == "LTYPE" && c == 5)
+                typeTable = v;
             if (recType == "BLOCK_RECORD" && c == 2 && v.toUpper() == "*MODEL_SPACE")
                 modelSpace = recHandle;
             if (recType == "LAYER") {
@@ -636,7 +657,43 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
 
     const qsizetype nl = raw.indexOf('\n');
     const QByteArray eol = nl > 0 && raw[nl - 1] == '\r' ? "\r\n" : "\n";
-    Out layers(d, eol, maxHandle + 1);
+    Out typeRecords(d, eol, maxHandle + 1);
+    QHash<QVector<double>, QByteArray> types;
+    int typeNo = 0;
+    if (o.join.drawing && typeEnd >= 0)
+        for (const Prim &p : o.join.drawing->prims) {
+            if (p.dash.isEmpty() || p.hatch || types.contains(p.dash))
+                continue;
+            QByteArray name;
+            do
+                name = "GEOSZKIC_" + QByteArray::number(++typeNo);
+            while (raw.contains(name));
+            types.insert(p.dash, name);
+            Out &w = typeRecords;
+            w.g(0, QByteArray("LTYPE"));
+            if (w.modern) {
+                w.handle();
+                if (!typeTable.isEmpty())
+                    w.g(330, typeTable);
+                w.g(100, QByteArray("AcDbSymbolTableRecord"));
+                w.g(100, QByteArray("AcDbLinetypeTableRecord"));
+            }
+            w.g(2, name);
+            w.i(70, 0);
+            w.g(3, QByteArray());
+            w.i(72, 65);
+            w.i(73, int(p.dash.size()));
+            double total = 0;
+            for (const double v : p.dash)
+                total += v / d.ltscale;
+            w.g(40, total);
+            for (qsizetype k = 0; k < p.dash.size(); ++k) {
+                w.g(49, (k % 2 ? -1 : 1) * p.dash[k] / d.ltscale);
+                if (w.modern)
+                    w.i(74, 0);
+            }
+        }
+    Out layers(d, eol, typeRecords.next());
 
     const auto addLayer = [&](const QString &name, QRgb color, bool visible = true) {
         layers.g(0, QByteArray("LAYER"));
@@ -748,12 +805,20 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
             ents.g(100, QByteArray("AcDbText"));
     }
 
+    for (const ExportMark &m : o.marks) {
+        ents.head("LINE", m.layer, modelSpace, "AcDbLine");
+        ents.xyz(10, {m.a.x(), m.a.y(), 0});
+        ents.xyz(11, {m.b.x(), m.b.y(), 0});
+    }
+
     if (o.join.drawing)
-        Joiner(d, o.join, modelSpace, ents).run();
+        Joiner(d, o.join, modelSpace, ents, types).run();
 
     QVector<Edit> edits = strip.run();
     editTexts(d, t, o.edits, eol, ents, edits);
     edits.push_back({t[entEnd].pos, 0, ents.buf});
+    if (typeEnd >= 0)
+        edits.push_back({t[typeEnd].pos, 0, typeRecords.buf});
     if (layerEnd >= 0)
         edits.push_back({t[layerEnd].pos, 0, layers.buf});
     if (seed >= 0 && layers.modern)
@@ -770,6 +835,97 @@ QByteArray appendToDxf(const Drawing &d, const ExportOptions &o)
     }
     out += QByteArrayView(raw).sliced(at);
     return out;
+}
+
+QByteArray takeSavedPoints(const Drawing &d, QVector<SavedPoint> &out)
+{
+    const QVector<DxfToken> t = tokenizeDxf(d.raw);
+    const auto val = [&](qsizetype i) { return tokenValue(d.raw, t[i]); };
+    struct Ent {
+        qsizetype b = 0, e = 0;
+        QByteArray type, layer, handle;
+        double x = 0, y = 0, z = 0, x2 = 0, y2 = 0, h = 0;
+        int fit = 0;
+        QByteArray text;
+    };
+    QVector<Ent> all;
+    QSet<QByteArray> used; // handles that something in the file refers to
+    QByteArray section;
+    for (qsizetype i = 0; i < t.size(); ++i) {
+        const int c = t[i].code;
+        if (c != 0) {
+            if ((c >= 320 && c <= 369) || (c >= 390 && c <= 399) || c == 480 || c == 481 || c == 1005)
+                used.insert(val(i).toUpper());
+            if (section != "ENTITIES" || all.isEmpty())
+                continue;
+            Ent &x = all.last();
+            const QByteArray v = val(i);
+            switch (c) {
+            case 1: x.text = v; break;
+            case 5: x.handle = v.toUpper(); break;
+            case 8: x.layer = v; break;
+            case 10: x.x = v.toDouble(); break;
+            case 20: x.y = v.toDouble(); break;
+            case 30: x.z = v.toDouble(); break;
+            case 11: x.x2 = v.toDouble(); break;
+            case 21: x.y2 = v.toDouble(); break;
+            case 40: x.h = v.toDouble(); break;
+            case 72: x.fit = v.toInt(); break;
+            default: break;
+            }
+            continue;
+        }
+        const QByteArray type = val(i);
+        if (section == "ENTITIES" && !all.isEmpty())
+            all.last().e = i;
+        if (type == "SECTION" && i + 1 < t.size())
+            section = val(i + 1);
+        else if (section == "ENTITIES")
+        {
+            all.emplace_back();
+            all.last().b = all.last().e = i;
+            all.last().type = type;
+        }
+        if (type == "ENDSEC")
+            section.clear();
+    }
+    const auto free = [&](const Ent &x) { return x.e > x.b && (x.handle.isEmpty() || !used.contains(x.handle)); };
+    const auto same = [](double a, double b) { return std::abs(a - b) < 1e-6; };
+    QVector<Edit> cuts;
+    for (qsizetype i = 0; i + 1 < all.size(); ++i) {
+        const Ent &p = all[i], &n = all[i + 1];
+        if (p.type != "POINT" || n.type != "TEXT" || p.layer != n.layer || n.fit != 5 || n.h <= 0 || n.text.trimmed().isEmpty() || !same(n.y, n.y2) || !free(p) || !free(n))
+            continue;
+        SavedPoint s;
+        s.point.nr = decodeDxfText(n.text, d.utf8, d.codepage);
+        s.point.v = {p.x, p.y, p.z};
+        s.point.layer = decodeDxfText(p.layer, d.utf8, d.codepage);
+        s.at = {n.x, n.y};
+        s.height = n.h;
+        qsizetype last = i + 1;
+        if (i + 3 < all.size()) {
+            const Ent &a = all[i + 2], &b = all[i + 3];
+            // from the point to the line under the number
+            if (a.type == "LINE" && b.type == "LINE" && a.layer == p.layer && b.layer == p.layer && same(a.x2, b.x) && same(a.y2, b.y) && same(b.y, b.y2) && b.y < n.y && n.y - b.y < n.h * 2 && free(a) && free(b)) {
+                s.leader = true;
+                last = i + 3;
+            }
+        }
+        cuts.push_back({t[p.b].pos, t[all[last].e].pos - t[p.b].pos, {}});
+        out.push_back(s);
+        i = last;
+    }
+    if (cuts.isEmpty())
+        return {};
+    QByteArray rest;
+    rest.reserve(d.raw.size());
+    qsizetype at = 0;
+    for (const Edit &c : std::as_const(cuts)) {
+        rest += QByteArrayView(d.raw).sliced(at, c.pos - at);
+        at = c.pos + c.len;
+    }
+    rest += QByteArrayView(d.raw).sliced(at);
+    return rest;
 }
 
 QString layerNameError(const Drawing &d, const QString &name)

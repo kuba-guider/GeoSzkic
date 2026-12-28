@@ -22,6 +22,7 @@ struct Layer {
     bool visible = true;
     bool removed = false;    // deleted by the user, left out when saving
     int count = 0;
+    double mm = -1;          // line width on paper, -1 = not given
 };
 
 struct Prim {
@@ -30,6 +31,9 @@ struct Prim {
     int layer = 0;
     int via = -1;            // innermost block insert it comes from, index into Drawing::inserts
     QRgb color = 0;
+    double mm = -1;          // line width on paper, -1 = not given
+    double wide = 0;         // width of a polyline in the drawing [m]
+    QVector<double> dash;    // dash, gap, dash... [m]; empty = continuous, a dash of 0 is a dot
     bool polyline = false;   // LWPOLYLINE / POLYLINE outside blocks, can be converted to lines
     bool closed = false;
     QVector<QPointF> pts;    // for drawing, arcs flattened into short segments
@@ -66,6 +70,8 @@ struct Note {
     double mm = 2;           // capital height on paper
     QString layer;
     QRgb color = qRgb(0, 0, 0);
+    bool leader = false;     // the text stands on a line that leads to `tip`
+    QPointF tip = {};        // file axes
 };
 
 // Block insert: the one it is nested in (-1 = none) and its layer.
@@ -79,6 +85,7 @@ struct Drawing {
     QString version;         // e.g. AC1015
     bool utf8 = false;
     QByteArray codepage = "ANSI_1250";
+    double ltscale = 1;      // $LTSCALE, already applied to Prim::dash
     QVector<InsertRef> inserts;
     QVector<Layer> layers;
     QVector<Prim> prims;
@@ -125,6 +132,8 @@ struct SurveyPoint {
     QPointF label;      // if moved: offset of the label centre from the point [m]
     QString layer = {}; // DXF layer the point is saved on
     bool noLeader = false; // no line to a number placed further away
+    QPointF shift = {};    // the sign is drawn this much away on the sketch, e.g. out of a large symbol [m]
+    QPointF seen() const { return v.p() + shift; }
 };
 
 struct DxfError : std::runtime_error {

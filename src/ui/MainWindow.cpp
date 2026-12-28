@@ -4,6 +4,8 @@
 #include <QActionGroup>
 #include <QApplication>
 #include <QCheckBox>
+#include <QColorDialog>
+#include <QTextCursor>
 #include <QClipboard>
 #include <QCloseEvent>
 #include <QComboBox>
@@ -122,7 +124,7 @@ MainWindow::MainWindow()
     style.color = 0xff000000u | saved.value(QStringLiteral("point/color"), style.color).toUInt();
     session.setPointStyle(style);
     showPointStyle();
-    session.setSketch(session.sketchScale(), std::clamp(saved.value(QStringLiteral("point/text"), session.labelMm()).toDouble(), 0.1, 10.0));
+    session.setSketch(session.sketchScale(), usualMm());
 
     connect(map_, &MapView::vertexClicked, this, [this](const Vertex &v) {
         if (!pointLayerOk())
@@ -143,14 +145,26 @@ MainWindow::MainWindow()
         Session::State s = session.state();
         s.points[i].moved = true;
         s.points[i].label = off;
-        const QPointF want = session.toWorld(s.points[i].v.p()) + session.toWorld(off);
+        const QPointF want = session.toWorld(s.points[i].seen()) + session.toWorld(off);
         session.apply(std::move(s));
         const PlacedLabel &l = map_->labels()[i];
         const QPointF d = l.box.center() - want;
-        if (!l.ok)
-            say(QStringLiteral("W pobliżu nie ma wolnego miejsca na ten numer."));
+        if (l.forced)
+            say(QStringLiteral("W pobliżu nie ma wolnego miejsca, numer może leżeć na linii."));
         else if (std::hypot(d.x(), d.y()) > 1e-6)
             say(QStringLiteral("Tam numer wchodziłby na linię, punkt lub inny numer. Ustawiono go w najbliższym wolnym miejscu."));
+    });
+    connect(map_, &MapView::signShifted, this, [this](int i, QPointF by) {
+        Session::State s = session.state();
+        s.points[i].shift = by;
+        session.apply(std::move(s));
+        say(by.isNull() ? QStringLiteral("Znak punktu wrócił na swoje miejsce.") : QStringLiteral("Znak przesunięty tylko na szkicu. Wykaz i zapisany DXF mają prawdziwe współrzędne."));
+    });
+    connect(map_, &MapView::shiftingSign, this, [this](int i) {
+        if (i >= 0)
+            statusBar()->showMessage(QStringLiteral("Kliknij nowe miejsce znaku punktu %1. Esc anuluje.").arg(session.state().points[i].nr));
+        else
+            statusBar()->clearMessage();
     });
     connect(map_, &MapView::labelReset, this, [this](int i) {
         Session::State s = session.state();
@@ -158,7 +172,16 @@ MainWindow::MainWindow()
         session.apply(std::move(s));
     });
     connect(map_, &MapView::leaderWanted, this, [this](int i, bool on) { setLeaders(rows_.contains(i) ? rows_ : QVector<int>{i}, on); });
-    connect(map_, &MapView::textWanted, this, &MainWindow::askNote);
+    connect(map_, &MapView::textWanted, this, [this](QPointF at) { askNote(at); });
+    connect(map_, &MapView::textCopied, this, &MainWindow::copyText);
+    connect(map_, &MapView::textPasted, this, &MainWindow::pasteText);
+    connect(map_, &MapView::textLeader, this, &MainWindow::leadText);
+    connect(map_, &MapView::textMenu, this, &MainWindow::textMenu);
+    connect(map_, &MapView::textTip, this, [this](MapView::TextRef t, QPointF at) {
+        Session::State s = session.state();
+        s.notes[t.note].tip = at;
+        session.apply(std::move(s));
+    });
     connect(map_, &MapView::textEdit, this, &MainWindow::askChange);
     connect(map_, &MapView::textMoved, this, &MainWindow::moveText);
     connect(map_, &MapView::textTurned, this, &MainWindow::turnText);
@@ -202,7 +225,8 @@ MainWindow::MainWindow()
     });
     connect(&session, &Session::loaded, this, [this] {
         rows_.clear();
-        pointLayer_->setEditText(freeLayerName(session.drawing(), {}, QStringLiteral("PUNKTY")));
+        // points taken from the drawing go on in their layer
+        pointLayer_->setEditText(session.savedPoints() ? session.state().points[0].layer : freeLayerName(session.drawing(), {}, QStringLiteral("PUNKTY")));
         project_.clear();
         startNumbering();
         printSettings = {};
@@ -213,6 +237,11 @@ MainWindow::MainWindow()
         const QRectF b = session.visibleBox();
         printSettings.numbers = QSettings().value(QStringLiteral("print/numbers"), false).toBool();
         printSettings.first = std::clamp(QSettings().value(QStringLiteral("print/first"), 1).toInt(), 1, 9999);
+        printSettings.north = QSettings().value(QStringLiteral("print/north"), false).toBool();
+        const int place = QSettings().value(QStringLiteral("print/listPlace"), 0).toInt();
+        printSettings.table = place == 1;
+        printSettings.inside = place == 2;
+        printSettings.listMm = std::clamp(QSettings().value(QStringLiteral("print/list"), 2.0).toDouble(), 1.0, 8.0);
         // the paper chosen last time; until then the orientation follows the drawing
         const QSettings last;
         if (const int paper = last.value(QStringLiteral("print/paper"), int(printSettings.paper)).toInt(); sheetPaper_->findData(paper) >= 0)
@@ -523,6 +552,21 @@ void MainWindow::layerMenu(const QPoint &at)
     add(one ? QStringLiteral("Zaznacz całą warstwę") : QStringLiteral("Zaznacz całe warstwy (") + n + u')', [this, names] { selectLayers(names); });
     add(one ? QStringLiteral("Pokaż tylko tę warstwę") : QStringLiteral("Pokaż tylko te warstwy (") + n + u')', [this, names] { showOnlyLayers(names); });
     m.addSeparator();
+    const auto lines = [&](const auto &list, auto layer) { return std::any_of(list.cbegin(), list.cend(), [&](const auto &q) { return names.contains(layer(q), Qt::CaseInsensitive); }); };
+    // not for layers that hold only points
+    const bool drawn = std::any_of(names.cbegin(), names.cend(), [this](const QString &q) { return session.inDrawing(q); })
+                       || lines(session.state().added, [](const AddedLayer &l) { return l.name; }) || lines(session.state().notes, [](const Note &t) { return t.layer; });
+    if (drawn) {
+        add(QStringLiteral("Przesuń na spód"), [this, names] { stackLayers(names, -1); });
+        add(QStringLiteral("Przesuń na wierzch"), [this, names] { stackLayers(names, 1); });
+        if (std::any_of(names.cbegin(), names.cend(), [this](const QString &q) { return session.state().ranks.contains(q.toUpper()); }))
+            add(QStringLiteral("Kolejność jak w pliku"), [this, names] { stackLayers(names, 0); });
+    }
+    if (drawn)
+        add(QStringLiteral("Zmień kolor…"), [this, names] { askColor(names); });
+    if (std::any_of(names.cbegin(), names.cend(), [this](const QString &q) { return session.state().colors.contains(q.toUpper()); }))
+        add(QStringLiteral("Kolor jak w pliku"), [this, names] { session.colorLayers(names, {}); });
+    m.addSeparator();
     add(one ? QStringLiteral("Eksportuj warstwę „%1”…").arg(name) : QStringLiteral("Eksportuj warstwy do jednego DXF (") + n + QStringLiteral(")…"), [this, names] { askExportLayers(names); });
     m.addSeparator();
     add(one ? QStringLiteral("Usuń warstwę „%1”").arg(name) : QStringLiteral("Usuń warstwy (") + n + u')', [this, names] { deleteLayers(names); });
@@ -653,6 +697,33 @@ void MainWindow::showSheets()
     sheetInfo_->setText(QStringLiteral("Arkusze: %1").arg(printSettings.sheets.size()));
 }
 
+void MainWindow::stackLayers(const QStringList &names, int by)
+{
+    session.stackLayers(names, by);
+    // e.g. the casing of a cable belongs under it in every drawing
+    QStringList back = QSettings().value(QStringLiteral("layers/back")).toStringList();
+    back.removeIf([&](const QString &q) { return names.contains(q, Qt::CaseInsensitive); });
+    if (by < 0)
+        for (const QString &n : names)
+            if (session.inDrawing(n))
+                back << n;
+    QSettings().setValue(QStringLiteral("layers/back"), back);
+    say(by < 0   ? QStringLiteral("Na spodzie (↓), także w następnych rysunkach. Widać to tam, gdzie linie się nakładają.")
+        : by > 0 ? QStringLiteral("Na wierzchu (↑). Widać to tam, gdzie linie się nakładają.")
+                 : QStringLiteral("Przywrócono kolejność z pliku."));
+}
+
+void MainWindow::askColor(const QStringList &names)
+{
+    QRgb now = 0;
+    for (const Session::LayerInfo &l : session.layerList())
+        if (l.name.compare(names[0], Qt::CaseInsensitive) == 0)
+            now = l.color;
+    const QColor c = QColorDialog::getColor(QColor(now), this, QStringLiteral("Kolor na szkicu i wydruku"));
+    if (c.isValid())
+        session.colorLayers(names, c.rgb());
+}
+
 void MainWindow::setTool(MapView::Mode m, const QString &hint)
 {
     map_->setMode(m);
@@ -674,6 +745,12 @@ void MainWindow::openPrint()
         QSettings().setValue(QStringLiteral("print/numbers"), printSettings.numbers);
         QSettings().setValue(QStringLiteral("print/first"), printSettings.first);
     }
+    if (printSettings.north != before.north)
+        QSettings().setValue(QStringLiteral("print/north"), printSettings.north);
+    if (printSettings.inside != before.inside || printSettings.table != before.table)
+        QSettings().setValue(QStringLiteral("print/listPlace"), printSettings.inside ? 2 : printSettings.table ? 1 : 0);
+    if (printSettings.listMm != before.listMm)
+        QSettings().setValue(QStringLiteral("print/list"), printSettings.listMm);
     if (printSettings.landscape != before.landscape)
         QSettings().setValue(QStringLiteral("print/landscape"), printSettings.landscape);
     fillLayers(); // layers can be switched there too
@@ -684,7 +761,7 @@ void MainWindow::openPrint()
 // ---- Texts ----
 
 // mm: capital height on paper at the sketch scale
-bool MainWindow::askText(QString &text, double &angle, double &mm, const QString &title)
+bool MainWindow::askText(QString &text, double &angle, double &mm, const QString &title, bool *leader)
 {
     QDialog d(this);
     d.setWindowTitle(title);
@@ -693,7 +770,77 @@ bool MainWindow::askText(QString &text, double &angle, double &mm, const QString
     edit->setTabChangesFocus(true);
     edit->setMinimumSize(320, 90);
     edit->selectAll();
-    l->addWidget(edit);
+    auto *top = new QHBoxLayout;
+    top->addWidget(edit, 1);
+    l->addLayout(top);
+    auto *side = new QVBoxLayout;
+    top->addLayout(side);
+    side->addWidget(new QLabel(QStringLiteral("Biblioteka opisów")));
+    auto *list = new QListWidget;
+    list->setMinimumWidth(240);
+    list->setMaximumHeight(150);
+    list->setToolTip(QStringLiteral("Kliknij opis, aby wstawić go do tekstu"));
+    side->addWidget(list);
+    auto *keep = new QHBoxLayout;
+    side->addLayout(keep);
+    auto *put = new QPushButton(QStringLiteral("Dodaj"));
+    put->setToolTip(QStringLiteral("Zapisz wpisany tekst w bibliotece"));
+    auto *change = new QPushButton(QStringLiteral("Zmień"));
+    change->setToolTip(QStringLiteral("Zastąp zaznaczony opis wpisanym tekstem"));
+    auto *drop = new QPushButton(QStringLiteral("Usuń"));
+    drop->setToolTip(QStringLiteral("Usuń zaznaczony opis z biblioteki"));
+    for (QPushButton *b : {put, change, drop}) {
+        b->setAutoDefault(false);
+        keep->addWidget(b);
+    }
+    const auto show = [list, change, drop](int row) {
+        list->clear();
+        for (const QString &t : library()) {
+            auto *i = new QListWidgetItem(QString(t).replace(u'\n', u' '), list);
+            i->setData(Qt::UserRole, t);
+        }
+        list->setCurrentRow(std::min(row, list->count() - 1));
+        change->setEnabled(list->currentRow() >= 0);
+        drop->setEnabled(list->currentRow() >= 0);
+    };
+    show(-1);
+    connect(list, &QListWidget::itemClicked, &d, [=](QListWidgetItem *i) {
+        change->setEnabled(true);
+        drop->setEnabled(true);
+        QTextCursor c = edit->textCursor();
+        const int at = c.selectionStart();
+        const bool gap = at > 0 && !edit->toPlainText().at(at - 1).isSpace();
+        c.insertText((gap ? QStringLiteral(" ") : QString()) + i->data(Qt::UserRole).toString());
+        edit->setFocus();
+    });
+    connect(put, &QPushButton::clicked, &d, [=] {
+        QStringList all = library();
+        const QString t = edit->toPlainText().trimmed();
+        if (t.isEmpty() || all.contains(t))
+            return;
+        all << t;
+        setLibrary(all);
+        show(int(all.size()) - 1);
+    });
+    connect(change, &QPushButton::clicked, &d, [=] {
+        QStringList all = library();
+        const QString t = edit->toPlainText().trimmed();
+        const int row = list->currentRow();
+        if (t.isEmpty() || row < 0 || all.contains(t))
+            return;
+        all[row] = t;
+        setLibrary(all);
+        show(row);
+    });
+    connect(drop, &QPushButton::clicked, &d, [=] {
+        QStringList all = library();
+        const int row = list->currentRow();
+        if (row < 0)
+            return;
+        all.removeAt(row);
+        setLibrary(all);
+        show(row);
+    });
     auto *form = new QFormLayout;
     auto *height = new QDoubleSpinBox;
     height->setRange(0.01, 1000);
@@ -710,6 +857,15 @@ bool MainWindow::askText(QString &text, double &angle, double &mm, const QString
     turn->setValue(angle);
     turn->setToolTip(QStringLiteral("0 poziomo, 90 pionowo do góry"));
     form->addRow(QStringLiteral("Obrót"), turn);
+    auto *lead = new QCheckBox(QStringLiteral("Tekst na odnośniku"));
+    lead->setToolTip(QStringLiteral("Tekst stoi na kresce połączonej ze wskazanym miejscem. Koniec kreski można potem przeciągnąć."));
+    if (leader) {
+        lead->setChecked(*leader);
+        form->addRow(lead);
+    } else {
+        delete lead;
+        lead = nullptr;
+    }
     l->addLayout(form);
     auto *box = new QDialogButtonBox;
     box->addButton(QStringLiteral("OK"), QDialogButtonBox::AcceptRole);
@@ -720,6 +876,8 @@ bool MainWindow::askText(QString &text, double &angle, double &mm, const QString
     edit->setFocus();
     if (d.exec() != QDialog::Accepted)
         return false;
+    if (leader)
+        *leader = lead->isChecked();
     text = edit->toPlainText();
     while (text.endsWith(u'\n'))
         text.chop(1);
@@ -729,16 +887,25 @@ bool MainWindow::askText(QString &text, double &angle, double &mm, const QString
     return true;
 }
 
-void MainWindow::askNote(QPointF at)
+QPointF MainWindow::besideTip(QPointF tip, const Note &n) const
+{
+    const double mm = session.sketchScale() / 1000.0, off = 6 * mm, rows = double(n.text.count(u'\n'));
+    return session.toFile(session.toWorld(tip) + QPointF(off, off + n.mm * mm * (1 + 1.67 * rows)));
+}
+
+void MainWindow::askNote(QPointF at, const QString &text)
 {
     Note n;
-    n.at = at;
+    n.text = text;
+    n.at = n.tip = at;
     n.mm = noteMm_;
     n.angle = noteAngle_;
-    if (!askText(n.text, n.angle, n.mm, QStringLiteral("Nowy tekst")) || n.text.trimmed().isEmpty())
+    if (!askText(n.text, n.angle, n.mm, QStringLiteral("Nowy tekst"), &n.leader) || n.text.trimmed().isEmpty())
         return;
     noteMm_ = n.mm;
     noteAngle_ = n.angle;
+    if (n.leader)
+        n.at = besideTip(at, n);
     addNote(n);
 }
 
@@ -749,11 +916,96 @@ void MainWindow::askChange(MapView::TextRef t)
     const double was = std::atan2(s.dir.y(), s.dir.x()) * 180 / M_PI;
     double angle = std::round(was * 10) / 10, mm = s.height * 1000 / session.sketchScale();
     const double shown = angle;
-    if (!askText(text, angle, mm, QStringLiteral("Zmień tekst")))
+    bool leader = t.note >= 0 && session.state().notes[t.note].leader;
+    const bool had = leader;
+    if (!askText(text, angle, mm, QStringLiteral("Zmień tekst"), t.note >= 0 ? &leader : nullptr))
         return;
     if (text.trimmed().isEmpty())
         return removeText(t);
     changeText(t, text, angle == shown ? was : angle, mm);
+    if (leader != had)
+        leadText(t, leader);
+}
+
+void MainWindow::leadText(MapView::TextRef t, bool on)
+{
+    if (t.note < 0)
+        return;
+    Session::State s = session.state();
+    Note &n = s.notes[t.note];
+    n.leader = on;
+    if (on) // down to the left, to be dragged to its place
+        n.tip = n.at - (besideTip(n.at, n) - n.at);
+    session.apply(std::move(s));
+    if (on)
+        say(QStringLiteral("Przeciągnij kółko na końcu kreski w miejsce, które opisuje tekst."));
+}
+
+QStringList MainWindow::library()
+{
+    const QSettings s;
+    const QString key = QStringLiteral("texts/library");
+    return s.contains(key) ? s.value(key).toStringList() : QStringList{QStringLiteral("ist."), QStringLiteral("(0.40x0.25)"), QStringLiteral("Przewiert sterowany fi 75 PE")};
+}
+
+void MainWindow::setLibrary(const QStringList &l) { QSettings().setValue(QStringLiteral("texts/library"), l); }
+
+void MainWindow::copyText(MapView::TextRef t)
+{
+    Note n;
+    if (t.note >= 0) {
+        n = session.state().notes[t.note];
+    } else {
+        const Prim &p = session.drawing().prims[t.prim];
+        const TextShape s = map_->shapeOf(t);
+        n.text = s.text;
+        n.angle = std::atan2(s.dir.y(), s.dir.x()) * 180 / M_PI;
+        n.mm = s.height * 1000 / session.sketchScale();
+        const auto own = session.state().colors.constFind(session.drawing().layers[p.layer].name.toUpper());
+        n.color = own != session.state().colors.cend() ? *own : readable(p.color).rgb();
+    }
+    copied_ = n;
+    QApplication::clipboard()->setText(n.text);
+    say(QStringLiteral("Skopiowano tekst. Ustaw mysz i wklej (Ctrl+V)."));
+}
+
+void MainWindow::pasteText(QPointF at)
+{
+    const QString words = QApplication::clipboard()->text().trimmed();
+    Note n;
+    if (copied_ && (words.isEmpty() || words == copied_->text.trimmed())) {
+        n = *copied_;
+        n.tip += at - n.at;
+    } else if (!words.isEmpty()) {
+        n.text = words.left(500);
+        n.mm = noteMm_;
+        n.angle = noteAngle_;
+    } else {
+        return say(QStringLiteral("Najpierw skopiuj tekst."));
+    }
+    n.at = at;
+    addNote(n);
+}
+
+void MainWindow::textMenu(QPointF at, QPoint global)
+{
+    QMenu m(this);
+    connect(m.addAction(QStringLiteral("Wstaw tekst…")), &QAction::triggered, this, [this, at] { askNote(at); });
+    QAction *paste = m.addAction(QStringLiteral("Wklej"));
+    paste->setEnabled(copied_ || !QApplication::clipboard()->text().trimmed().isEmpty());
+    connect(paste, &QAction::triggered, this, [this, at] { pasteText(at); });
+    const QStringList all = library();
+    if (!all.isEmpty())
+        m.addSeparator();
+    for (const QString &t : all)
+        connect(m.addAction(QString(t).replace(u'\n', u' ').replace(u'&', QStringLiteral("&&")).left(60)), &QAction::triggered, this, [this, at, t] {
+            Note n;
+            n.text = t;
+            n.at = at;
+            n.mm = noteMm_;
+            addNote(n);
+        });
+    m.exec(global);
 }
 
 void MainWindow::addNote(const Note &n)
@@ -1026,6 +1278,15 @@ QWidget *MainWindow::buildPoints()
         if (!filling_)
             session.setTextScale(v / 100);
     });
+    weights_ = new QCheckBox(QStringLiteral("Grubości i rodzaje linii z DXF"));
+    weights_->setToolTip(QStringLiteral("Linie tak grube i tak przerywane, jak zapisano w pliku. Bez tego wszystkie są ciągłe i jednakowo cienkie."));
+    weights_->setChecked(QSettings().value(QStringLiteral("look/weights"), true).toBool());
+    session.setLineWeights(weights_->isChecked());
+    form->addRow(weights_);
+    connect(weights_, &QCheckBox::clicked, this, [this](bool on) {
+        session.setLineWeights(on);
+        QSettings().setValue(QStringLiteral("look/weights"), on);
+    });
     form = group(QStringLiteral("Nowe punkty"), QStringLiteral("points"));
     form->addRow(QStringLiteral("Warstwa punktów"), pointLayer_);
     form->addRow(QStringLiteral("Przedrostek numeru"), prefix_);
@@ -1120,8 +1381,9 @@ QWidget *MainWindow::buildPoints()
     const auto sketch = [this] {
         if (filling_)
             return;
+        if (labelMm_->value() != session.labelMm())
+            QSettings().setValue(QStringLiteral("point/height"), labelMm_->value());
         session.setSketch(scale_->currentData().toInt(), labelMm_->value());
-        QSettings().setValue(QStringLiteral("point/text"), labelMm_->value());
     };
     connect(scale_, &QComboBox::activated, this, sketch);
     connect(labelMm_, &QDoubleSpinBox::valueChanged, this, sketch);
@@ -1282,15 +1544,16 @@ void MainWindow::sync()
     scale_->setCurrentIndex(scale_->findData(session.sketchScale()));
     labelMm_->setValue(session.labelMm());
     textScale_->setValue(session.textScale() * 100);
+    weights_->setChecked(session.lineWeights());
     filling_ = false;
     showSheets();
     const int sel = int(session.selected().size());
     const auto total = session.state().points.size(), shown = session.visiblePoints().count(true);
     pointInfo_->setText(QStringLiteral("Punkty: %1%2%3").arg(total).arg(shown < total ? QStringLiteral(" (widoczne: %1)").arg(shown) : QString()).arg(sel ? QStringLiteral("   Zaznaczone linie: %1").arg(sel) : QString()));
     const auto &lab = map_->labels();
-    const auto crowded = std::count_if(lab.cbegin(), lab.cend(), [](const PlacedLabel &l) { return !l.ok; });
+    const auto crowded = std::count_if(lab.cbegin(), lab.cend(), [](const PlacedLabel &l) { return l.forced; });
     crowdInfo_->setVisible(crowded > 0);
-    crowdInfo_->setText(QStringLiteral("Brak miejsca na numery: %1. Są ukryte. Wybierz większą skalę szkicu lub mniejsze numery.").arg(crowded));
+    crowdInfo_->setText(QStringLiteral("Numery bez wolnego miejsca: %1. Mogą leżeć na liniach, przesuń je ręcznie.").arg(crowded));
     if (on)
     {
         QString name = QFileInfo(project_.isEmpty() ? session.path() : project_).fileName();
@@ -1306,8 +1569,20 @@ void MainWindow::warn(const QString &title, const QString &t) { QMessageBox::war
 
 // ---- Operations ----
 
+double MainWindow::usualMm()
+{
+    // Up to version 0.4 the first height was 0.5 mm, too small on paper, and it was stored
+    // also when only the scale was changed
+    const QSettings s;
+    const double old = s.value(QStringLiteral("point/text"), 0.5).toDouble();
+    return std::clamp(s.value(QStringLiteral("point/height"), old == 0.5 ? 2.0 : old).toDouble(), 0.1, 10.0);
+}
+
 QString MainWindow::openFile(const QString &path)
 {
+    const int scale = session.sketchScale();
+    const double mm = session.labelMm();
+    session.setSketch(scale, usualMm()); // a file saved with other numbers does not change the next one
     QApplication::setOverrideCursor(Qt::WaitCursor);
     QString err;
     try {
@@ -1316,9 +1591,15 @@ QString MainWindow::openFile(const QString &path)
         err = QString::fromUtf8(e.what());
     }
     QApplication::restoreOverrideCursor();
-    if (!err.isEmpty())
+    if (!err.isEmpty()) {
+        session.setSketch(scale, mm);
         return err;
+    }
+    session.setLineWeights(QSettings().value(QStringLiteral("look/weights"), true).toBool());
+    session.startAtBack(QSettings().value(QStringLiteral("layers/back")).toStringList());
     QString t = QStringLiteral("Wczytano %1 obiektów.").arg(session.drawing().prims.size());
+    if (session.savedPoints())
+        t += QStringLiteral(" Punkty z rysunku przywrócone do edycji: %1.").arg(session.savedPoints());
     if (const auto &s = session.drawing().skipped; !s.isEmpty()) {
         QStringList l;
         for (auto it = s.cbegin(); it != s.cend(); ++it)
@@ -1402,6 +1683,9 @@ ExportOptions MainWindow::exportOptions(int *crowded) const
         o.edits.insert(session.drawing().prims[it.key()].src, *it);
     for (const Note &n : session.state().notes) {
         const TextShape t = textShape(session, n);
+        if (const QVector<QPointF> lead = leaderOf(session, n); !lead.isEmpty())
+            for (int i = 0; i < 2; ++i)
+                o.marks.push_back({n.layer, session.toFile(lead[i]), session.toFile(lead[i + 1])});
         const QPointF down(t.dir.y(), -t.dir.x()), dir = session.toFile(t.dir);
         double y = t.height;
         for (const QString &l : n.text.split(u'\n')) {
@@ -1416,7 +1700,7 @@ ExportOptions MainWindow::exportOptions(int *crowded) const
     o.textHeight = labelSize(session, session.sketchScale(), session.labelMm()).height;
     *crowded = 0;
     for (const PlacedLabel &l : layoutLabels(session, session.sketchScale(), session.labelMm(), true)) {
-        *crowded += !l.ok;
+        *crowded += l.forced;
         o.labels.push_back({{l.box.left(), l.box.top() + l.descent}, l.box.width(), l.leader, l.from, l.to, l.end});
     }
     return o;
@@ -1433,6 +1717,7 @@ QString MainWindow::exportLayers(const QStringList &layers, const QString &path,
     o.onlyLayers = layers;
     o.lines.removeIf([&](const AddedLayer &l) { return !same(l.name); });
     o.texts.removeIf([&](const ExportText &x) { return !same(x.layer); });
+    o.marks.removeIf([&](const ExportMark &x) { return !same(x.layer); });
     o.points.clear();
     o.labels.clear();
     for (qsizetype i = 0; i < all.points.size(); ++i)
@@ -1913,7 +2198,7 @@ QString MainWindow::openProject(const QString &path, const QString &drawing)
     session.markSaved();
     remember(path);
     if (lost.texts.isEmpty() && lost.points.isEmpty())
-        say(QStringLiteral("Wczytano projekt ") + QFileInfo(path).fileName());
+        say(QStringLiteral("Wczytano projekt ") + QFileInfo(path).fileName() + (session.savedPoints() ? QStringLiteral(". Punkty z rysunku przywrócone do edycji: %1").arg(session.savedPoints()) : QString()));
     else
         tellLost(lost);
     return {};

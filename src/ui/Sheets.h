@@ -12,6 +12,7 @@ struct PrintSettings {
     struct Spot {
         QPointF center; // display axes
         bool landscape = false;
+        std::optional<QPointF> list = {}; // see below
     };
     QString title = {};
     QPageSize::PageSizeId paper = QPageSize::A4;
@@ -21,9 +22,13 @@ struct PrintSettings {
     bool frame = true;
     bool footer = false;                // our own title block at the bottom
     double space = 0;                   // without it: empty place at the bottom for another one [mm]
-    bool table = false;
+    bool table = false;                 // coordinate list on pages of its own
+    bool inside = false;                // or on every sheet, with the points of that sheet
+    std::optional<QPointF> list = {};   // its upper left corner, from that of the map [mm]; empty = the freest corner
     bool numbers = false;               // page numbers above the frame
     int first = 1;                      // number of the first page
+    bool north = false;                 // arrow in the upper right corner of the drawing
+    double listMm = 2;                  // text height in the coordinate list
     QVector<Spot> sheets = {};          // empty = one sheet at `center`
 
     int maps() const { return sheets.isEmpty() ? 1 : int(sheets.size()); }

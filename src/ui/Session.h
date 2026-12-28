@@ -1,6 +1,7 @@
 #pragma once
 #include "Crs.h"
 #include "Drawing.h"
+#include "DxfWriter.h"
 #include "Measure.h"
 #include <QJsonObject>
 #include <QMap>
@@ -18,6 +19,9 @@ public:
         QSet<QString> removed; // deleted layers of the original drawing, upper case
         QVector<Note> notes;
         QMap<int, TextEdit> edits; // changed texts of the drawing, by index of the object
+        // Look of the layers of the drawing, by name in upper case. The saved DXF keeps its own.
+        QMap<QString, int> ranks;   // lower = drawn earlier, under the others; 0 when missing
+        QMap<QString, QRgb> colors;
     };
 
     using QObject::QObject;
@@ -55,7 +59,9 @@ public:
     bool canUndo() const { return !undo_.isEmpty(); }
     bool canRedo() const { return !redo_.isEmpty(); }
 
+    // Points that this program saved in the DXF earlier become points to edit again.
     void load(const QString &path); // throws DxfError
+    int savedPoints() const { return int(saved_.size()); } // taken from the drawing
     // Other drawings shown and saved together with this one
     struct Part {
         QString path;
@@ -88,6 +94,14 @@ public:
     void deleteLayer(const QString &name) { deleteLayers({name}); }
     // Hides all other layers except those that hold only points; restoreVisible() brings back what was visible before.
     void showOnly(const QStringList &names);
+    bool inDrawing(const QString &layer) const { return ownsLayer(layer); }
+    // Under or over all other layers; points and their numbers always stay on top. by: -1, 1, or 0 = as in the file. Undoable.
+    void stackLayers(const QStringList &names, int by);
+    void startAtBack(const QStringList &names); // after loading: not a change of the user
+    void colorLayers(const QStringList &names, std::optional<QRgb> color); // empty = as in the file
+    // Line widths given in the DXF; otherwise all lines are equally thin
+    bool lineWeights() const { return weights_; }
+    void setLineWeights(bool on);
     bool canRestoreVisible() const { return before_.has_value(); }
     void restoreVisible();
     struct LayerInfo {
@@ -95,6 +109,7 @@ public:
         QRgb color = 0;
         bool added = false; // not in the original drawing
         int objects = 0, points = 0;
+        int rank = 0; // see State::ranks
         QString label() const;
     };
     QVector<LayerInfo> layerList() const; // everything the user can see, in alphabetical order
@@ -143,9 +158,10 @@ private:
     QSet<QString> hidden_; // hidden new layers, upper case
     bool swapped_ = false, modified_ = false;
     int scale_ = 500, version_ = 0;
-    double labelMm_ = 0.5;
+    double labelMm_ = 2;
     PointStyle pointStyle_;
     double textScale_ = 1;
+    bool weights_ = true;
     QMap<int, Prim> originals_; // changed texts as they were in the file
     std::optional<QSet<QString>> before_; // hidden layers before showOnly(), upper case
 
@@ -159,7 +175,11 @@ private:
     };
     QVector<Anchor> anchors() const;
     static QMap<int, TextEdit> matchTexts(const Drawing &d, const QVector<Anchor> &a, QStringList *lost);
-    static Drawing build(const QString &path, const QVector<Part> &parts, std::optional<CrsGuess> base, QString *note = nullptr);
+    // saved: when given, points saved in the main file are taken out of it
+    static Drawing build(const QString &path, const QVector<Part> &parts, std::optional<CrsGuess> base, QString *note = nullptr, QVector<SavedPoint> *saved = nullptr);
+    QVector<SavedPoint> saved_;
+    bool taken_ = false; // the points were taken out of the main file
+    void settleSaved(qsizetype first); // numbers of saved_, now the points from `first` on, stand where they were
     Lost setDrawing(Drawing d, const QString &path, const QVector<Part> &parts);
     void syncTexts();
     void dropHiddenSelection();

@@ -47,6 +47,7 @@ MapView::MapView(Session *s, QWidget *parent) : QWidget(parent), s_(s)
     connect(s, &Session::changed, this, gone);
     connect(s, &Session::viewChanged, this, gone);
     connect(s, &Session::loaded, this, &MapView::stopOrdering);
+    connect(s, &Session::changed, this, &MapView::stopShifting);
     connect(s, &Session::loaded, this, &MapView::fit);
     connect(s, &Session::changed, this, &MapView::redraw);
     connect(s, &Session::viewChanged, this, &MapView::redraw);
@@ -60,6 +61,7 @@ void MapView::setMode(Mode m)
     }
     mode_ = m;
     stopOrdering();
+    stopShifting();
     snap_.reset();
     target_.reset();
     ghost_.reset();
@@ -324,7 +326,7 @@ void MapView::drawNumbered(QPainter &p) const
     if (hoverPoint_ >= 0 && hoverPoint_ < s_->state().points.size()) {
         p.setPen(QPen(blue, 2));
         p.setBrush(Qt::NoBrush);
-        p.drawEllipse(scr(s_->state().points[hoverPoint_].v.p()), 9, 9);
+        p.drawEllipse(scr(s_->state().points[hoverPoint_].seen()), 9, 9);
     }
     const QRectF view = QRectF(rect()).adjusted(-30, -30, 30, 30);
     p.setPen(QPen(blue, 1.5, Qt::DashLine));
@@ -534,6 +536,8 @@ void MapView::paintEvent(QPaintEvent *)
         st.labelHeight = z.height;
         st.hideLabel = drag_ ? grabbed_ : -1;
         st.point = std::max(1.3, z.marker * v_.scale);
+        st.mm = v_.scale * s_->sketchScale() / 1000; // as on paper, but not so thick that it hides the place
+        st.most = 8;
         if (drag_ && textDrag_ != None && text_.note >= 0)
             st.hideNote = &s_->state().notes.at(text_.note);
         renderDrawing(q, *s_, v_, st);
@@ -548,7 +552,7 @@ void MapView::paintEvent(QPaintEvent *)
         p.setRenderHint(QPainter::Antialiasing);
         const QColor blue(0, 110, 255);
         p.setPen(QPen(blue, 1, Qt::DashLine));
-        p.drawLine(v_.toScreen(s_->toWorld(s_->state().points[grabbed_].v.p())), v_.toScreen(c));
+        p.drawLine(v_.toScreen(s_->toWorld(s_->state().points[grabbed_].seen())), v_.toScreen(c));
         p.setPen(blue);
         drawCadText(p, v_.toScreen({c.x() - l.box.width() / 2, c.y() - l.box.height() / 2 + l.descent}), s_->state().points[grabbed_].nr, h * v_.scale, 0, 0, 0);
     }
@@ -558,7 +562,7 @@ void MapView::paintEvent(QPaintEvent *)
     for (const int i : std::as_const(marked_)) {
         if (i >= visible.size() || !visible[i])
             continue;
-        const QPointF c = v_.toScreen(s_->toWorld(s_->state().points[i].v.p()));
+        const QPointF c = v_.toScreen(s_->toWorld(s_->state().points[i].seen()));
         if (!rect().adjusted(-20, -20, 20, 20).contains(c.toPoint()))
             continue;
         const double r = std::max(2.0, labelSize(*s_, s_->sketchScale(), s_->labelMm()).marker * v_.scale) + 5;
@@ -569,6 +573,29 @@ void MapView::paintEvent(QPaintEvent *)
             p.setPen(QPen(mark, 1.5));
             p.drawRoundedRect(QRectF(v_.toScreen(labels_[i].box.topLeft()), v_.toScreen(labels_[i].box.bottomRight())).normalized().adjusted(-3, -3, 3, 3), 3, 3);
         }
+    }
+    // Only on the screen: where the points with a shifted sign really are
+    const QColor away(130, 138, 150);
+    const auto trueMark = [&](QPointF a, QPointF b, const QColor &c) {
+        p.setPen(QPen(c, 1, Qt::DashLine));
+        p.drawLine(a, b);
+        p.setPen(QPen(c, 1.2));
+        p.drawLine(a - QPointF(4, 0), a + QPointF(4, 0));
+        p.drawLine(a - QPointF(0, 4), a + QPointF(0, 4));
+    };
+    const QVector<SurveyPoint> &all = s_->state().points;
+    if (std::any_of(all.cbegin(), all.cend(), [](const SurveyPoint &q) { return !q.shift.isNull(); })) {
+        const QVector<bool> on = s_->visiblePoints();
+        for (int i = 0; i < all.size(); ++i)
+            if (on[i] && !all[i].shift.isNull() && i != shifting_)
+                trueMark(v_.toScreen(s_->toWorld(all[i].v.p())), v_.toScreen(s_->toWorld(all[i].seen())), away);
+    }
+    if (shifting_ >= 0 && shifting_ < all.size() && mouse_) {
+        const QColor blue(0, 110, 255);
+        trueMark(v_.toScreen(s_->toWorld(all[shifting_].v.p())), *mouse_, blue);
+        p.setPen(QPen(blue, 2));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(*mouse_, 6, 6);
     }
     if (found_) {
         QPolygonF f;
@@ -606,12 +633,14 @@ void MapView::mousePressEvent(QMouseEvent *e)
         return undoMeasure();
     if (mode_ == Numbers && e->button() == Qt::RightButton)
         return emit numberBack();
+    if (shifting_ >= 0 && e->button() == Qt::RightButton)
+        return stopShifting();
     if (ordering_ && e->button() == Qt::RightButton)
         return orderBack();
     pressed_ = s_->hasDrawing() && (e->button() == Qt::LeftButton || e->button() == Qt::MiddleButton);
     drag_ = false;
     press_ = last_ = e->position();
-    grabbed_ = pressed_ && mode_ == Select && e->button() == Qt::LeftButton ? labelAt(press_) : -1;
+    grabbed_ = pressed_ && mode_ == Select && shifting_ < 0 && e->button() == Qt::LeftButton ? labelAt(press_) : -1;
     if (grabbed_ >= 0)
         grabOffset_ = labels_[grabbed_].box.center() - v_.toWorld(press_);
     if (!pressed_ || e->button() != Qt::LeftButton)
@@ -620,6 +649,8 @@ void MapView::mousePressEvent(QMouseEvent *e)
         const QPointF h = text_.valid() ? textHandle() - press_ : QPointF(1e9, 0);
         if (std::hypot(h.x(), h.y()) < 10) {
             textDrag_ = Turn;
+        } else if (const auto tip = leaderTip(); tip && std::hypot(tip->x() - press_.x(), tip->y() - press_.y()) < 10) {
+            textDrag_ = Tip;
         } else {
             text_ = textAt(press_);
             textDrag_ = text_.valid() ? Move : None;
@@ -679,7 +710,8 @@ void MapView::mouseMoveEvent(QMouseEvent *e)
     } else if (mode_ == Texts) {
         hoverText_ = textAt(at);
         const QPointF h = text_.valid() ? textHandle() - at : QPointF(1e9, 0);
-        setCursor(std::hypot(h.x(), h.y()) < 10 ? Qt::PointingHandCursor : hoverText_.valid() ? Qt::OpenHandCursor : Qt::IBeamCursor);
+        const auto tip = leaderTip();
+        setCursor(std::hypot(h.x(), h.y()) < 10 || (tip && std::hypot(tip->x() - at.x(), tip->y() - at.y()) < 10) ? Qt::PointingHandCursor : hoverText_.valid() ? Qt::OpenHandCursor : Qt::IBeamCursor);
         update();
     } else if (mode_ == Sheets && print_) {
         ghost_.reset();
@@ -689,6 +721,8 @@ void MapView::mouseMoveEvent(QMouseEvent *e)
         update();
     } else {
         idleCursor(at);
+        if (shifting_ >= 0)
+            update();
     }
     emit cursorAt(target_ ? s_->toWorld(target_->v.p()) : snap_ ? s_->toWorld(snap_->p()) : v_.toWorld(at), true);
 }
@@ -706,6 +740,8 @@ void MapView::mouseReleaseEvent(QMouseEvent *e)
         dirty_ = true;
         if (dragged && what == Move)
             emit textMoved(text_, s_->toFile(v_.toWorld(e->position())) - s_->toFile(v_.toWorld(press_)));
+        else if (dragged && what == Tip)
+            emit textTip(text_, s_->toFile(v_.toWorld(e->position())));
         else if (dragged)
             emit textTurned(text_, turned(e->position()));
         return update();
@@ -716,7 +752,7 @@ void MapView::mouseReleaseEvent(QMouseEvent *e)
         return update();
     }
     if (moved >= 0) {
-        const QPointF p = s_->toWorld(s_->state().points[moved].v.p());
+        const QPointF p = s_->toWorld(s_->state().points[moved].seen());
         emit labelDropped(moved, s_->toFile(v_.toWorld(e->position()) + grabOffset_ - p));
         return redraw();
     }
@@ -726,6 +762,13 @@ void MapView::mouseReleaseEvent(QMouseEvent *e)
     }
     if (!click)
         return;
+    if (shifting_ >= 0) {
+        const int i = shifting_;
+        const QPointF by = s_->toFile(v_.toWorld(e->position())) - s_->state().points[i].v.p();
+        stopShifting();
+        emit signShifted(i, by);
+        return;
+    }
     if (mode_ == Texts) {
         emit textWanted(s_->toFile(v_.toWorld(e->position())));
     } else if (ordering_) {
@@ -778,7 +821,7 @@ void MapView::wheelEvent(QWheelEvent *e)
 bool MapView::event(QEvent *e)
 {
     // Esc first ends the ordering, only then the tool
-    if (e->type() == QEvent::ShortcutOverride && ordering_ && static_cast<QKeyEvent *>(e)->key() == Qt::Key_Escape) {
+    if (e->type() == QEvent::ShortcutOverride && (ordering_ || shifting_ >= 0) && static_cast<QKeyEvent *>(e)->key() == Qt::Key_Escape) {
         e->accept();
         return true;
     }
@@ -820,16 +863,21 @@ void MapView::idleCursor(QPointF at)
 
 void MapView::contextMenuEvent(QContextMenuEvent *e)
 {
-    if (mode_ == Measure || mode_ == Numbers || ordering_) // there the right button takes back a point
+    if (mode_ == Measure || mode_ == Numbers || ordering_ || shifting_ >= 0) // there the right button takes back a point
         return;
     QMenu m(this);
     const auto add = [&](const QString &t, auto fn) { connect(m.addAction(t), &QAction::triggered, this, fn); };
     if (mode_ == Texts) {
         const TextRef t = textAt(e->pos());
         if (!t.valid())
-            return;
+            return emit textMenu(s_->toFile(v_.toWorld(e->pos())), e->globalPos());
         chooseText(t);
         add(QStringLiteral("Zmień tekst…"), [this, t] { emit textEdit(t); });
+        add(QStringLiteral("Kopiuj"), [this, t] { emit textCopied(t); });
+        if (t.note >= 0) {
+            const bool on = s_->state().notes[t.note].leader;
+            add(on ? QStringLiteral("Usuń odnośnik") : QStringLiteral("Dodaj odnośnik"), [this, t, on] { emit textLeader(t, !on); });
+        }
         add(QStringLiteral("Obróć o 90°"), [this, t] { emit textTurned(t, 90); });
         add(QStringLiteral("Większy (+)"), [this, t] { emit textSized(t, 1.1); });
         add(QStringLiteral("Mniejszy (−)"), [this, t] { emit textSized(t, 1 / 1.1); });
@@ -857,6 +905,9 @@ void MapView::contextMenuEvent(QContextMenuEvent *e)
         const SurveyPoint &p = s_->state().points[i];
         if (p.moved)
             add(QStringLiteral("Ułóż numer automatycznie"), [this, i] { emit labelReset(i); });
+        add(QStringLiteral("Przesuń znak na szkicu…"), [this, i] { startShifting(i); });
+        if (!p.shift.isNull())
+            add(QStringLiteral("Znak na prawdziwym miejscu"), [this, i] { emit signShifted(i, {}); });
         const bool off = p.noLeader;
         add(off ? QStringLiteral("Przywróć odnośnik") : QStringLiteral("Usuń odnośnik"), [this, i, off] { emit leaderWanted(i, off); });
     }
@@ -878,7 +929,7 @@ int MapView::pointAt(QPointF at, double reach) const
     double best = tol;
     int r = -1;
     for (int i = 0; i < visible.size(); ++i) {
-        const QPointF d = v_.toScreen(s_->toWorld(s_->state().points[i].v.p())) - at;
+        const QPointF d = v_.toScreen(s_->toWorld(s_->state().points[i].seen())) - at;
         if (const double q = std::hypot(d.x(), d.y()); visible[i] && q < best) {
             best = q;
             r = i;
@@ -891,7 +942,7 @@ void MapView::setMarked(const QVector<int> &points, bool bringIntoView)
 {
     marked_ = points;
     if (bringIntoView && points.size() == 1 && points[0] < s_->state().points.size()) {
-        const QPointF w = s_->toWorld(s_->state().points[points[0]].v.p());
+        const QPointF w = s_->toWorld(s_->state().points[points[0]].seen());
         if (!rect().adjusted(20, 20, -20, -20).contains(v_.toScreen(w).toPoint())) {
             v_.center = w;
             redraw();
@@ -924,7 +975,7 @@ QVector<MapView::Found> MapView::find(const QString &words, int *hidden) const
     const LabelSize z = labelSize(*s_, s_->sketchScale(), s_->labelMm());
     for (int i = 0; i < points.size(); ++i)
         if (const int k = rank(points[i].nr); k >= 0) {
-            QRectF b(s_->toWorld(points[i].v.p()) - QPointF(z.marker, z.marker), QSizeF(z.marker, z.marker) * 2);
+            QRectF b(s_->toWorld(points[i].seen()) - QPointF(z.marker, z.marker), QSizeF(z.marker, z.marker) * 2);
             if (i < labels_.size() && labels_[i].ok)
                 b = b.united(labels_[i].box);
             put(k, shown[i], {QPolygonF(b.adjusted(-z.height * 0.3, -z.height * 0.3, z.height * 0.3, z.height * 0.3)), z.height});
@@ -984,7 +1035,11 @@ void MapView::keyPressEvent(QKeyEvent *e)
         update();
     }
     const bool del = e->key() == Qt::Key_Delete || e->key() == Qt::Key_Backspace;
-    if (mode_ == Texts && del && text_.valid())
+    if (mode_ == Texts && text_.valid() && e->matches(QKeySequence::Copy))
+        emit textCopied(text_);
+    else if (mode_ == Texts && e->matches(QKeySequence::Paste))
+        emit textPasted(s_->toFile(v_.toWorld(mouse_.value_or(QPointF(width() / 2.0, height() / 2.0)))));
+    else if (mode_ == Texts && del && text_.valid())
         emit textRemoved(text_);
     else if (mode_ == Texts && text_.valid() && (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter))
         emit textEdit(text_);
@@ -992,6 +1047,8 @@ void MapView::keyPressEvent(QKeyEvent *e)
         emit textSized(text_, 1.1);
     else if (mode_ == Texts && text_.valid() && e->key() == Qt::Key_Minus)
         emit textSized(text_, 1 / 1.1);
+    else if (shifting_ >= 0 && e->key() == Qt::Key_Escape)
+        stopShifting();
     else if (ordering_ && e->key() == Qt::Key_Escape)
         stopOrdering();
     else if (ordering_)
@@ -1038,6 +1095,13 @@ MapView::TextRef MapView::textAt(QPointF at) const
         if (d.prims[i].src >= 0 && d.isShown(d.prims[i]) && hit(textShape(*s_, d.prims[i])))
             return {-1, i};
     return {};
+}
+
+std::optional<QPointF> MapView::leaderTip() const
+{
+    if (text_.note < 0 || !s_->state().notes[text_.note].leader)
+        return {};
+    return v_.toScreen(s_->toWorld(s_->state().notes[text_.note].tip));
 }
 
 // The handle sits beside the end that is further from the point the text turns around
@@ -1090,6 +1154,14 @@ void MapView::drawTexts(QPainter &p) const
         t.dir = {std::cos(a), std::sin(a)};
     }
     outline(t, QPen(blue, 1.5));
+    const auto tip = leaderTip();
+    if (tip && drag_ && textDrag_ != None) {
+        QPolygonF line;
+        for (const QPointF &q : leaderOf(t, textDrag_ == Tip ? v_.toWorld(last_) : v_.toWorld(*tip)))
+            line << v_.toScreen(q);
+        p.setBrush(Qt::NoBrush);
+        p.drawPolyline(line);
+    }
     if (drag_ && textDrag_ != None) {
         p.setPen(blue);
         drawCadText(p, v_.toScreen(t.at), t.text, t.height * v_.scale, -std::atan2(t.dir.y(), t.dir.x()) * 180 / M_PI, t.hAlign, t.vAlign);
@@ -1100,6 +1172,8 @@ void MapView::drawTexts(QPainter &p) const
     p.drawLine(h, h - out * (t.hAlign == 2 ? -17 : 17));
     p.setBrush(Qt::white);
     p.drawEllipse(h, 5, 5);
+    if (tip)
+        p.drawEllipse(*tip, 5, 5);
 }
 
 // ---- Sheets ----
@@ -1160,6 +1234,23 @@ void MapView::removeSheet()
     print_->sheets.removeAt(sheet_);
     sheet_ = -1;
     emit sheetsChanged();
+    update();
+}
+
+void MapView::startShifting(int point)
+{
+    shifting_ = point;
+    emit shiftingSign(point);
+    setFocus();
+    update();
+}
+
+void MapView::stopShifting()
+{
+    if (shifting_ < 0)
+        return;
+    shifting_ = -1;
+    emit shiftingSign(-1);
     update();
 }
 

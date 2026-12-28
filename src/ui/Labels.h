@@ -8,7 +8,8 @@ struct PlacedLabel {
     // A label placed further away stands on a line; the leader joins its end to the point
     bool leader = false;
     QPointF from, to, end; // point - near end of the line under the text - its far end
-    bool ok = true;      // false: no free space, the label is not drawn
+    bool ok = true;      // false: not drawn
+    bool forced = false; // no free space: it may lie on a line
     bool shown = true;   // false: the layer of the point is hidden
 };
 

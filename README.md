@@ -18,19 +18,23 @@ A native desktop tool for surveyors working with DXF drawings. It previews a dra
 ## Features
 
 - **Preview** with per-layer visibility; right-click a layer to get the total length of its lines, show only that layer, delete it or export it; several layers can go to one DXF
+- **Look of layers**: line widths and dashes from the DXF, your own color, moving to the back or front; the saved DXF is not changed by this
 - **Hiding a layer**, e.g. one cable, also hides the points that lie on it
 - **Search** (Ctrl+F) for texts of the drawing and point numbers
 - **Polygons to lines** on a new layer, with shared sides output once and arcs kept as arcs
 - **Points** snapped to vertices (W), placed anywhere on a line (L) or anywhere at all, or imported from TXT/CSV, saved on a layer you choose
 - **Points for staking out**: every vertex, and long sides divided into equal parts of e.g. at most 40 m
+- **Back to work**: points of a DXF saved in GeoSzkic can be edited again when it is opened, with their numbers in place
 - **Point numbers** that avoid lines, texts, points and each other, and can be dragged; a number placed further away stands on a line joined to its point. The point sign (circle, dot or x), its size and colour can be chosen
+- **Sign of a point** can be moved on the sketch only, e.g. out of a large symbol; the list and the DXF keep the true coordinates
 - **Numbering in the order you choose** (N): click the points one after another or a whole line, and the list in the table follows
 - **Length of the selected line** from beginning to end, also when it is built from several pieces on one layer, or along the line through the clicked points A, B, C…; in metres from the file coordinates
 - **Texts**: add your own, move and turn them; texts of the drawing can be moved, turned, resized, changed or removed too, and shown larger or smaller
+- **Descriptions**: copying, text on a leader and your own library of ready descriptions
 - **Sheets** placed on the drawing by hand, any number of them printed together in the order you choose; a place for a title block can be left empty at the bottom
 - **Projects** (`.geoszkic`): points, numbers, texts, sheets and the view are saved without touching the DXF; the drawing can be replaced with a newer one and the program points out what no longer fits
 - **Several drawings**: another DXF can be attached, also from another coordinate system, and saved together
-- **Print and PDF** from A4 to A0 at any scale, with an optional frame, title block, coordinate list and page numbers starting from any number
+- **Print and PDF** from A4 to A0 at any scale, with an optional frame, title block, coordinate list on the sheet or on its own page, page numbers starting from any number and a north arrow
 - **Coordinate systems**: PL-2000 zones 5–8 and PL-1992, detected automatically
 - **Toolbar** divided into named groups: project, editing, view, drawing, points and printing
 - **Recent** drawings and projects on the start screen and in the File menu; the window layout and paper size are remembered
@@ -158,7 +162,7 @@ Number height is set in millimetres on paper, so the layout depends on the sketc
 3. The others are tried on growing rings around their point, starting at the upper right.
 4. A number placed further away gets a leader line, which may cross the drawing but not another number.
 
-The clearance is 0.18 of the number height, but at least 0.3 mm on paper. The search is greedy, not globally optimal, and capped at 60 million comparisons, so dense drawings at small scales cannot freeze the program. A number with no free space is hidden and reported. It is still saved to the DXF, where it may lie on a line.
+The clearance is 0.18 of the number height, but at least 0.3 mm on paper. The search is greedy, not globally optimal, and capped at 60 million comparisons, so dense drawings at small scales cannot freeze the program. A number with no free space goes to the closest place without other numbers and texts, even on a line, and the program says how many there are.
 
 ### Tolerances
 
@@ -210,7 +214,7 @@ The GitHub workflow `.github/workflows/windows.yml` runs the same script for `ma
 
 `packaging/build-mac.sh [output.app]` builds a release, bundles Qt and PROJ with `macdeployqt`, rewrites the remaining Homebrew library paths and applies an ad-hoc signature. The default output is `dist/GeoSzkic.app`.
 
-After raising the version, run `python3 packaging/icon/make_icon.py` (needs PyMuPDF): the icon carries the version number.
+After raising the version, run `python3 packaging/icon/make_icon.py` on a Mac: the icon carries the version number.
 
 The app needs an Apple Silicon Mac and at least the macOS version the Homebrew libraries were built for (currently 26). Supporting older systems means building against the official Qt packages. Without an Apple Developer signature, macOS warns when the app is opened on another Mac.
 
